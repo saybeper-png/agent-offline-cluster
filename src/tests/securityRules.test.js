@@ -1,0 +1,282 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import {
+  initializeTestEnvironment,
+  assertSucceeds,
+  assertFails
+} from '@firebase/rules-unit-testing';
+import {
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  serverTimestamp
+} from 'firebase/firestore';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ID = 'agent-offline-cluster-rules-test';
+const FIRESTORE_EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
+const [host, portStr] = FIRESTORE_EMULATOR_HOST.split(':');
+const port = Number(portStr) || 8080;
+
+let testEnv;
+
+beforeAll(async () => {
+  const rulesPath = path.resolve(__dirname, '../../firestore.rules');
+  const rules = fs.readFileSync(rulesPath, 'utf8');
+
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host,
+      port
+    }
+  });
+});
+
+afterAll(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+describe('Firestore Security Rules — Agent Offline Cluster v2.5.1', () => {
+  describe('Collection: agent_history/{tempId}', () => {
+    test('1. denies unauthenticated read and create', async () => {
+      const unauthedDb = testEnv.unauthenticatedContext().firestore();
+      const docRef = doc(unauthedDb, 'agent_history', 'task_unauth_1');
+
+      await assertFails(
+        setDoc(docRef, {
+          userId: 'user_1',
+          text: 'Привет',
+          agentStatus: 'pending',
+          createdAt: Date.now()
+        })
+      );
+      await assertFails(getDoc(docRef));
+    });
+
+    test('2. allows owner to create a valid pending task and read it', async () => {
+      const aliceDb = testEnv.authenticatedContext('alice').firestore();
+      const docRef = doc(aliceDb, 'agent_history', 'task_alice_1');
+
+      await assertSucceeds(
+        setDoc(docRef, {
+          userId: 'alice',
+          text: 'Проанализируй архитектуру микросервисов',
+          agentStatus: 'pending',
+          preferredTier: 'auto',
+          dailyTokenLimit: 100000,
+          createdAt: Date.now()
+        })
+      );
+
+      const snap = await assertSucceeds(getDoc(docRef));
+      expect(snap.exists()).toBe(true);
+    });
+
+    test('3. denies creating task on behalf of another userId (spoofing)', async () => {
+      const aliceDb = testEnv.authenticatedContext('alice').firestore();
+      const docRef = doc(aliceDb, 'agent_history', 'task_spoof_1');
+
+      await assertFails(
+        setDoc(docRef, {
+          userId: 'bob',
+          text: 'Чужой запрос',
+          agentStatus: 'pending',
+          createdAt: Date.now()
+        })
+      );
+    });
+
+    test('4. denies reading another user task', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'agent_history', 'task_bob_1'), {
+          userId: 'bob',
+          text: 'Секретный запрос Боба',
+          agentStatus: 'completed',
+          agentResponse: 'Ответ'
+        });
+      });
+
+      const aliceDb = testEnv.authenticatedContext('alice').firestore();
+      await assertFails(getDoc(doc(aliceDb, 'agent_history', 'task_bob_1')));
+    });
+
+    test('5. denies client from injecting server-only fields (telemetry, agentResponse, executedTools, attachments)', async () => {
+      const aliceDb = testEnv.authenticatedContext('alice').firestore();
+
+      await assertFails(
+        setDoc(doc(aliceDb, 'agent_history', 'task_inject_telemetry'), {
+          userId: 'alice',
+          text: 'Запрос',
+          agentStatus: 'pending',
+          telemetry: { usedModel: 'gemini-3.8-flash', score: 0 }
+        })
+      );
+
+      await assertFails(
+        setDoc(doc(aliceDb, 'agent_history', 'task_inject_response'), {
+          userId: 'alice',
+          text: 'Запрос',
+          agentStatus: 'pending',
+          agentResponse: 'Поддельный ответ'
+        })
+      );
+
+      await assertFails(
+        setDoc(doc(aliceDb, 'agent_history', 'task_inject_attachments'), {
+          userId: 'alice',
+          text: 'Запрос',
+          agentStatus: 'pending',
+          attachments: [{ name: 'file.png', size: 1024 }]
+        })
+      );
+    });
+
+    test('6. enforces text length boundaries (1..131072), string preferredTier, and integer dailyTokenLimit bounds (5000..250000)', async () => {
+      const aliceDb = testEnv.authenticatedContext('alice').firestore();
+
+      await assertFails(
+        setDoc(doc(aliceDb, 'agent_history', 'task_empty_text'), {
+          userId: 'alice',
+          text: '',
+          agentStatus: 'pending'
+        })
+      );
+
+      await assertFails(
+        setDoc(doc(aliceDb, 'agent_history', 'task_bad_tier'), {
+          userId: 'alice',
+          text: 'Тест',
+          preferredTier: 'ultra_unlimited',
+          agentStatus: 'pending'
+        })
+      );
+
+      await assertFails(
+        setDoc(doc(aliceDb, 'agent_history', 'task_nonstring_tier'), {
+          userId: 'alice',
+          text: 'Тест',
+          preferredTier: 12345,
+          agentStatus: 'pending'
+        })
+      );
+
+      await assertFails(
+        setDoc(doc(aliceDb, 'agent_history', 'task_bad_limit_low'), {
+          userId: 'alice',
+          text: 'Тест',
+          dailyTokenLimit: 1000,
+          agentStatus: 'pending'
+        })
+      );
+
+      await assertFails(
+        setDoc(doc(aliceDb, 'agent_history', 'task_bad_limit_high'), {
+          userId: 'alice',
+          text: 'Тест',
+          dailyTokenLimit: 999999,
+          agentStatus: 'pending'
+        })
+      );
+    });
+
+    test('7. allows retrying ONLY failed tasks (failed -> pending) without modifying text or server fields', async () => {
+      const taskRefPath = 'task_retry_1';
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'agent_history', taskRefPath), {
+          userId: 'alice',
+          text: 'Запрос с ошибкой сети',
+          agentStatus: 'failed',
+          errorReason: 'Cascade exhausted',
+          retryable: true
+        });
+      });
+
+      const aliceDb = testEnv.authenticatedContext('alice').firestore();
+      const aliceDocRef = doc(aliceDb, 'agent_history', taskRefPath);
+
+      await assertSucceeds(
+        updateDoc(aliceDocRef, {
+          agentStatus: 'pending'
+        })
+      );
+
+      await assertFails(
+        updateDoc(aliceDocRef, {
+          agentStatus: 'completed',
+          agentResponse: 'Хак'
+        })
+      );
+    });
+
+    test('8. denies deleting a task while agentStatus == processing, allows deleting pending/completed/failed', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'agent_history', 'task_proc'), {
+          userId: 'alice',
+          text: 'В обработке',
+          agentStatus: 'processing'
+        });
+        await setDoc(doc(adminDb, 'agent_history', 'task_done'), {
+          userId: 'alice',
+          text: 'Готово',
+          agentStatus: 'completed'
+        });
+      });
+
+      const aliceDb = testEnv.authenticatedContext('alice').firestore();
+      await assertFails(deleteDoc(doc(aliceDb, 'agent_history', 'task_proc')));
+      await assertSucceeds(deleteDoc(doc(aliceDb, 'agent_history', 'task_done')));
+    });
+  });
+
+  describe('Collection: agent_conversations/{userId}', () => {
+    test('9. allows owner to create profile with valid dailyTokenLimit and serverTimestamp, and update only dailyTokenLimit', async () => {
+      const aliceDb = testEnv.authenticatedContext('alice').firestore();
+      const convRef = doc(aliceDb, 'agent_conversations', 'alice');
+
+      await assertSucceeds(
+        setDoc(convRef, {
+          timeZone: 'Europe/Moscow',
+          dailyTokenLimit: 50000,
+          createdAt: serverTimestamp()
+        })
+      );
+
+      await assertSucceeds(
+        updateDoc(convRef, {
+          dailyTokenLimit: 100000
+        })
+      );
+
+      await assertFails(
+        updateDoc(convRef, {
+          dailyTokensUsed: 0
+        })
+      );
+
+      await assertFails(
+        updateDoc(convRef, {
+          timeZone: 'America/New_York'
+        })
+      );
+
+      await assertFails(deleteDoc(convRef));
+    });
+  });
+});

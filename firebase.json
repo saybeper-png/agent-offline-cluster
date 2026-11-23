@@ -1,0 +1,41 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json",
+    "location": "europe-west1"
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+            "ignore": [
+        "node_modules",
+        ".git",
+        "firebase-debug.log"
+      ],
+      "predeploy": [
+        "node scripts/syncShared.js"
+      ]
+    }
+  ],
+  "hosting": {
+    "site": "agent-254e3",
+    "public": "dist",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ]
+  },
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "emulators": {
+    "auth": { "port": 9099 },
+    "functions": { "port": 5001 },
+    "firestore": { "port": 8080 },
+    "storage": { "port": 9199 },
+    "ui": { "enabled": true, "port": 4000 }
+  }
+}

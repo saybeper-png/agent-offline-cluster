@@ -1,0 +1,39 @@
+1.поиск занятых портов
+
+Get-NetTCPConnection -LocalPort 8080 -State Listen | Select-Object LocalPort, OwningProcess, @{N='Process';E={(Get-Process -Id $_.OwningProcess).ProcessName}}
+
+1а. принудительное освобождение:
+
+Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess | ForEach-Object { Stop-Process -Id $_ -Force }
+Get-Process java -ErrorAction SilentlyContinue | Stop-Process -Force
+
+2. завершить процесс: 
+
+Stop-Process -Id <PID> -Force 
+
+3. поднять проект:
+
+npm run dev:full
+
+
+4.Очистите прокси-переменные в текущем окне PowerShell
+Уберите перехват трафика через переменные окружения, чтобы Firebase CLI обращался к серверам Google напрямую (или через системный TUN-режим, если он включен в FlClash):
+PowerShell
+
+$env:http_proxy = ""
+$env:https_proxy = ""
+$env:HTTP_PROXY = ""
+$env:HTTPS_PROXY = ""
+
+
+4а Проверка: Выполните Get-ChildItem Env:*proxy* — список должен быть пустым.
+
+
+После этого перезапустите воркер (node --use-env-proxy --env-file=.env scripts/worker.js)
+ и отправьте запрос в https://agent-254e3.web.app — теперь все 6 веток роутера 
+ (G3.5 Flash-Lite, G3.8 Flash, G3.1 Pro Preview, G4 Hydrogen, G4 Argon, G4 Carbon) 
+ будут отвечать живьём!
+
+ node --use-env-proxy --env-file=.env scripts/worker.js
+
+ npm run worker

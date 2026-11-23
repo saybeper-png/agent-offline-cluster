@@ -1,0 +1,230 @@
+import React from 'react';
+import { MODELS, MODEL_COST_WEIGHTS } from '../shared/constants.js';
+
+export const MODEL_META = {
+  [MODELS.DIGEST_LITE]: { label: 'G3.5 Flash-Lite (Digest)', family: 'G3', color: '#10B981' },
+  [MODELS.G3_FLASH]: { label: 'Gemini 3.8 Flash', family: 'G3', color: '#059669' },
+  [MODELS.G3_PRO_RESEARCH]: { label: 'Gemini 3.1 Pro', family: 'G3', color: '#0D9488' },
+  [MODELS.G4_HYDROGEN]: { label: 'Gemini 4 Hydrogen', family: 'G4', color: '#3B82F6' },
+  [MODELS.G4_ARGON]: { label: 'Gemini 4 Argon', family: 'G4', color: '#2563EB' },
+  [MODELS.G4_CARBON]: { label: 'Gemini 4 Carbon', family: 'G4', color: '#1D4ED8' }
+};
+
+const ACCENT_OPTIONS = [
+  { id: 'pinterest', color: '#E60023', label: 'Pinterest Red' },
+  { id: 'blue', color: '#2563EB', label: 'Синий' },
+  { id: 'emerald', color: '#059669', label: 'Изумрудный' },
+  { id: 'violet', color: '#7C3AED', label: 'Фиолетовый' },
+  { id: 'amber', color: '#D97706', label: 'Янтарный' },
+  { id: 'rose', color: '#E11D48', label: 'Розовый' }
+];
+
+export function ModelTelemetryDashboard({
+  dailyLimit = 100000,
+  todayUsedTokens = 0,
+  isOnline = true,
+  workerOnline = false,
+  pendingQueueCount = 0,
+  theme = 'light',
+  accent = 'pinterest',
+  fontScale = '100',
+  onChangeFontScale,
+  failedCount = 0,
+  activeNotebookTitle = '',
+  activeChatTitle = '',
+  activeRoleAndNotesCount = 0,
+  sidebarOpen = true,
+  onToggleSidebar,
+  rightPanelOpen = true,
+  onToggleRightPanel,
+  onOpenNotebookSettings,
+  onOpenGlobalSearch,
+  onChangeTheme,
+  onChangeAccent,
+  onExportChat,
+  onExportNotebook,
+  onExportAll,
+  onBackupJson,
+  onRestoreJsonClick,
+  user = null,
+  onGoogleSignIn,
+  onSignOut,
+  onClearFailed,
+  onChangeDailyLimit
+}) {
+  const ratio = dailyLimit > 0 ? Math.min(100, Math.round((todayUsedTokens / dailyLimit) * 100)) : 0;
+  const barColor = ratio >= 95 ? '#DC2626' : ratio >= 70 ? '#D97706' : '#10B981';
+
+  return (
+    <div className="dash-bar">
+      <div className="dash-row">
+        <div className="dash-group">
+          {onToggleSidebar && (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onToggleSidebar}
+              title={sidebarOpen ? 'Скрыть панель блокнотов' : 'Показать панель блокнотов'}
+            >
+              {sidebarOpen ? '☰' : '☰ Блокноты'}
+            </button>
+          )}
+          <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
+            {activeNotebookTitle} / {activeChatTitle}
+          </span>
+          {onOpenNotebookSettings && (
+            <button
+              type="button"
+              className={'btn-ghost' + (activeRoleAndNotesCount > 0 ? ' active-filter' : '')}
+              onClick={onOpenNotebookSettings}
+              title="Задать системную роль и заметки-источники блокнота"
+            >
+              ⚙ Роль и контекст{activeRoleAndNotesCount > 0 ? ' (' + activeRoleAndNotesCount + ')' : ''}
+            </button>
+          )}
+          <span
+            style={{
+              padding: '2px 8px',
+              borderRadius: '999px',
+              fontSize: '11px',
+              fontWeight: 600,
+              background: isOnline ? 'var(--online-bg)' : 'var(--offline-bg)',
+              color: isOnline ? 'var(--online-text)' : 'var(--offline-text)'
+            }}
+          >
+            {isOnline ? 'Сеть OK' : 'Офлайн (' + pendingQueueCount + ')'}
+          </span>
+          <span title={workerOnline ? 'Локальный воркер на связи и готов обрабатывать задачи' : 'Воркер не запущен — выполните npm run worker'} style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 600, background: workerOnline ? 'var(--online-bg)' : 'var(--danger-bg)', color: workerOnline ? 'var(--online-text)' : 'var(--danger-text)' }}>{workerOnline ? '🟢 Воркер' : '🔴 Воркер выкл.'}</span>
+        </div>
+
+        <div className="dash-group">
+          <label style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+            Лимит:{' '}
+            <select
+              className="select-ctrl"
+              value={dailyLimit}
+              onChange={(e) => onChangeDailyLimit?.(Number(e.target.value))}
+            >
+              <option value={25000}>25 000</option>
+              <option value={50000}>50 000</option>
+              <option value={100000}>100 000</option>
+              <option value={250000}>250 000</option>
+            </select>
+          </label>
+          <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+            <strong>{todayUsedTokens.toLocaleString('ru-RU')}</strong> /{' '}
+            {dailyLimit.toLocaleString('ru-RU')} ({ratio}%)
+          </span>
+
+          {failedCount > 0 && onClearFailed && (
+            <button type="button" className="btn-ghost" onClick={onClearFailed}>
+              Очистить ошибки ({failedCount})
+            </button>
+          )}
+
+          {onOpenGlobalSearch && (
+            <button type="button" className="btn-ghost" onClick={onOpenGlobalSearch} title="Глобальный поиск (Ctrl + K)">
+              🔍
+            </button>
+          )}
+
+          <select
+            className="select-ctrl"
+            value=""
+            onChange={(e) => {
+              const mode = e.target.value;
+              if (mode === 'chat') onExportChat?.();
+              if (mode === 'notebook') onExportNotebook?.();
+              if (mode === 'all') onExportAll?.();
+              if (mode === 'backup_json') onBackupJson?.();
+              if (mode === 'restore_json') onRestoreJsonClick?.();
+            }}
+          >
+            <option value="" disabled>
+              ⬇ Экспорт .md
+            </option>
+            <option value="chat">Текущий чат</option>
+            <option value="notebook">Текущий блокнот</option>
+            <option value="all">Все блокноты и чаты</option>
+            <option value="backup_json">💾 Скачать бэкап (.json)</option>
+            <option value="restore_json">📂 Восстановить бэкап (.json)</option>
+          </select>
+
+          <select
+            className="select-ctrl"
+            value={theme}
+            onChange={(e) => onChangeTheme?.(e.target.value)}
+            title="Выбрать цветовую тему"
+          >
+            <option value="light">☀ Светлая</option>
+            <option value="light-gray">🌫 Светло-серая</option>
+            <option value="dark-gray">🪨 Тёмно-серая</option>
+            <option value="dark">🌙 Тёмная (Ночь)</option>
+            <option value="sepia">📜 Сепия</option>
+            <option value="nord">❄ Nord (Океан)</option>
+          </select>
+
+          {onToggleRightPanel && (<button type="button" className={'btn-ghost' + (rightPanelOpen ? ' active-filter' : '')} onClick={onToggleRightPanel} title="Показать/скрыть часы и календарь">📅</button>)}
+          <select className="select-ctrl" value={fontScale} onChange={(e) => onChangeFontScale?.(e.target.value)} title="Размер шрифта и кнопок"><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option></select>
+                    {user && !user.isAnonymous ? (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onSignOut}
+              title={'Вы вошли как ' + (user.email || user.displayName || 'Google') + '. Нажмите, чтобы выйти.'}
+            >
+              👤 {(user.displayName || user.email || 'Google').split(' ')[0]} ⏻
+            </button>
+          ) : (
+            onGoogleSignIn && (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={onGoogleSignIn}
+                title="Войти через Google для синхронизации блокнотов, заметок и задач между ПК и телефоном"
+              >
+                🔐 Войти (Google)
+              </button>
+            )
+          )}
+          <div className="accent-dots" title="Цвет акцента кнопок">
+            {ACCENT_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={'accent-dot' + (accent === opt.id ? ' selected' : '')}
+                style={{ background: opt.color }}
+                title={'Акцент: ' + opt.label}
+                onClick={() => onChangeAccent?.(opt.id)}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div
+          style={{
+            flex: 1,
+            height: '5px',
+            background: 'var(--border)',
+            borderRadius: '999px',
+            overflow: 'hidden'
+          }}
+        >
+          <div
+            style={{
+              width: ratio + '%',
+              height: '100%',
+              background: barColor,
+              transition: 'width 0.3s ease, background 0.3s ease'
+            }}
+          />
+        </div>
+        <span style={{ fontSize: '11px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+          Flash={MODEL_COST_WEIGHTS[MODELS.G3_FLASH]}x • Pro={MODEL_COST_WEIGHTS[MODELS.G3_PRO_RESEARCH]}x • Carbon={MODEL_COST_WEIGHTS[MODELS.G4_CARBON]}x
+        </span>
+      </div>
+    </div>
+  );
+}

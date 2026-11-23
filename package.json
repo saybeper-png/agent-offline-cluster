@@ -1,0 +1,53 @@
+{
+  "name": "agent-offline-cluster",
+  "version": "3.6.2",
+  "type": "module",
+  "scripts": {
+    "sync:shared": "node scripts/syncShared.js",
+    "worker": "npm run sync:shared && cross-env HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 node --use-env-proxy --env-file-if-exists=.env scripts/worker.js",
+    "dev": "npm run sync:shared && vite",
+    "dev:full": "cross-env HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 NODE_OPTIONS=--use-env-proxy node scripts/devFull.js",
+    "test:unit": "npm run sync:shared && vitest run src/tests/router.unit.test.js",
+    "test:unit:ci": "npm run sync:shared && vitest run src/tests/router.unit.test.js --reporter=verbose",
+    "test:rules": "vitest run src/tests/securityRules.test.js",
+    "test:rules:emu": "node scripts/runRulesEmu.js",
+    "test:integration": "npm run sync:shared && node scripts/runIntegration.js",
+    "test:smoke": "node scripts/smokeTest.js",
+    "test:smoke:local": "node scripts/runSmokeLocal.js",
+    "smoke": "cross-env HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 FIREBASE_PROJECT_ID=demo-agent-offline-cluster node --use-env-proxy scripts/smokeTest.js",
+    "test:verify": "npm run test:unit",
+    "prebuild": "npm run test:verify",
+    "build": "vite build",
+    "deploy:spark": "npm run test:verify && npm run test:rules:emu && npm run test:integration && npm run build && firebase deploy --only hosting,firestore",
+    "deploy:all": "npm run test:verify && npm run test:rules:emu && npm run test:integration && npm run build && firebase deploy --only hosting,firestore",
+    "prepare": "husky"
+  },
+  "lint-staged": {
+    "*.{js,jsx}": [
+      "eslint --fix",
+      "prettier --write"
+    ]
+  },
+  "dependencies": {
+    "@google/genai": "^0.14.0",
+    "fflate": "^0.8.3",
+    "firebase": "^10.8.0",
+    "idb": "^8.0.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-markdown": "^9.0.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^3.0.2",
+    "@vitejs/plugin-react": "^4.2.1",
+    "concurrently": "^8.2.2",
+    "cross-env": "^10.1.0",
+    "eslint": "^8.56.0",
+    "firebase-admin": "^12.0.0",
+    "husky": "^9.0.11",
+    "lint-staged": "^15.2.2",
+    "prettier": "^3.2.5",
+    "vite": "^5.1.4",
+    "vitest": "^1.3.1"
+  }
+}
