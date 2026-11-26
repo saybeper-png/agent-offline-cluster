@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeApp, cert, applicationDefault } from 'firebase-admin/app';
@@ -335,10 +337,168 @@ const unsubscribe = db
     }
   );
 
+
+// === v3.7.0 Local Python Execution Queue (agent_python_runs) ===
+const activePythonRuns = new Set();
+const PYTHON_TIMEOUT_MS = 30000;
+const PYTHON_MAX_OUTPUT_CHARS = 60000;
+
+function resolvePythonBin() {
+  return process.env.PYTHON_BIN || 'python';
+}
+
+async function executePythonRun(docRef, runId) {
+  if (activePythonRuns.has(runId)) return;
+  activePythonRuns.add(runId);
+
+  let tempDir = null;
+
+  try {
+    let code = '';
+    const acquired = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(docRef);
+      const data = snap.data();
+      if (!data || data.status !== 'pending') return false;
+      code = String(data.code || '');
+      tx.update(docRef, {
+        status: 'running',
+        startedAt: FieldValue.serverTimestamp()
+      });
+      return true;
+    });
+
+    if (!acquired || !code) return;
+
+    console.log('[PythonRunner] Executing run ' + runId + ' (' + code.length + ' chars)...');
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aoc_py_'));
+    const scriptPath = path.join(tempDir, 'script.py');
+    fs.writeFileSync(scriptPath, code, 'utf8');
+
+    const startMs = Date.now();
+    const pyBin = resolvePythonBin();
+
+    const result = await new Promise((resolve) => {
+      const child = spawn(pyBin, ['-X', 'utf8', scriptPath], {
+        cwd: tempDir,
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+          MPLBACKEND: 'Agg'
+        },
+        windowsHide: true
+      });
+
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try { child.kill('SIGKILL'); } catch (_e) {}
+      }, PYTHON_TIMEOUT_MS);
+
+      child.stdout.on('data', (chunk) => {
+        if (stdout.length < PYTHON_MAX_OUTPUT_CHARS) {
+          stdout += chunk.toString('utf8');
+        }
+      });
+
+      child.stderr.on('data', (chunk) => {
+        if (stderr.length < PYTHON_MAX_OUTPUT_CHARS) {
+          stderr += chunk.toString('utf8');
+        }
+      });
+
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        resolve({
+          exitCode: 1,
+          stdout,
+          stderr: stderr + '\nFailed to start Python (' + pyBin + '): ' + err.message,
+          timedOut: false
+        });
+      });
+
+      child.on('close', (exitCode) => {
+        clearTimeout(timer);
+        resolve({
+          exitCode: timedOut ? 124 : (exitCode ?? 0),
+          stdout: stdout.slice(0, PYTHON_MAX_OUTPUT_CHARS),
+          stderr: (timedOut ? stderr + '\n[Timeout] Скрипт превысил лимит ' + (PYTHON_TIMEOUT_MS / 1000) + ' сек и был остановлен.' : stderr).slice(0, PYTHON_MAX_OUTPUT_CHARS),
+          timedOut
+        });
+      });
+    });
+
+    // Capture up to 2 generated PNG images (e.g. matplotlib charts saved in cwd)
+    const outputImages = [];
+    try {
+      const files = fs.readdirSync(tempDir).filter((f) => f.toLowerCase().endsWith('.png')).sort();
+      for (const f of files.slice(0, 2)) {
+        const buf = fs.readFileSync(path.join(tempDir, f));
+        if (buf.length > 0 && buf.length <= 320000) {
+          outputImages.push({
+            name: f,
+            mimeType: 'image/png',
+            data: buf.toString('base64')
+          });
+        }
+      }
+    } catch (_imgErr) {}
+
+    const durationMs = Date.now() - startMs;
+    await docRef.update({
+      status: result.exitCode === 0 ? 'completed' : 'failed',
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      outputImages,
+      durationMs,
+      finishedAt: FieldValue.serverTimestamp()
+    });
+
+    console.log(
+      '[PythonRunner] Finished ' + runId + ' -> exitCode=' + result.exitCode + ', ' + durationMs + 'ms, images=' + outputImages.length
+    );
+  } catch (err) {
+    console.error('[PythonRunner] Error on ' + runId + ':', err.message);
+    await docRef
+      .update({
+        status: 'failed',
+        exitCode: 1,
+        stderr: err.message || 'Python runner error',
+        finishedAt: FieldValue.serverTimestamp()
+      })
+      .catch(() => {});
+  } finally {
+    if (tempDir) {
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (_e) {}
+    }
+    activePythonRuns.delete(runId);
+  }
+}
+
+const unsubscribePython = db
+  .collection('agent_python_runs')
+  .where('status', '==', 'pending')
+  .onSnapshot(
+    (snapshot) => {
+      for (const change of snapshot.docChanges()) {
+        if (change.type === 'added' || change.type === 'modified') {
+          executePythonRun(change.doc.ref, change.doc.id);
+        }
+      }
+    },
+    (err) => {
+      console.error('[PythonRunner] Listener error:', err.message);
+    }
+  );
+
 async function shutdown(signal) {
   console.log('\n[Worker] Received ' + signal + ', shutting down...');
   clearInterval(heartbeatTimer);
   unsubscribe();
+  unsubscribePython();
   await writeHeartbeat(false);
   process.exit(0);
 }

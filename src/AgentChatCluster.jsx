@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { auth, db } from './firebaseClient.js';
 import ReactMarkdown from 'react-markdown';
 import { previewTaskExecution, resolvePreviewModel } from './utils/tokenEstimator.js';
 import { MODEL_META } from './ModelTelemetryDashboard.jsx';
@@ -86,8 +88,17 @@ function ProcessingSkeleton({ startedAt }) {
   );
 }
 
-function CodeBlock({ inline, className, children, ...props }) {
+function CodeBlock({ inline, className, children, onFixPythonError, ...props }) {
   const [copied, setCopied] = useState(false);
+  const [pyRun, setPyRun] = useState(null);
+  const unsubRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (unsubRef.current) unsubRef.current();
+    };
+  }, []);
+
   const rawCode = String(children || '').replace(/\n$/, '');
   const match = /language-([\w-]+)/.exec(className || '');
   const isBlock = !inline && (match || rawCode.includes('\n'));
@@ -96,7 +107,8 @@ function CodeBlock({ inline, className, children, ...props }) {
     return <code className="inline-code" {...props}>{children}</code>;
   }
 
-  const lang = match ? match[1] : 'code';
+  const lang = (match ? match[1] : 'code').toLowerCase();
+  const isPython = lang === 'python' || lang === 'py' || lang === 'python3';
 
   const copyCode = async () => {
     try {
@@ -106,15 +118,102 @@ function CodeBlock({ inline, className, children, ...props }) {
     } catch (_e) {}
   };
 
+  const runPython = async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
+      window.alert('Подождите завершения авторизации перед запуском Python.');
+      return;
+    }
+    if (unsubRef.current) unsubRef.current();
+
+    const runId = 'py_' + crypto.randomUUID();
+    const runRef = doc(db, 'agent_python_runs', runId);
+    setPyRun({ status: 'pending', stdout: '', stderr: '', outputImages: [] });
+
+    try {
+      await setDoc(runRef, {
+        userId: uid,
+        code: rawCode,
+        status: 'pending',
+        createdAt: Date.now()
+      });
+
+      unsubRef.current = onSnapshot(runRef, (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data();
+        setPyRun(data);
+        if (data.status === 'completed' || data.status === 'failed') {
+          if (unsubRef.current) {
+            unsubRef.current();
+            unsubRef.current = null;
+          }
+        }
+      });
+    } catch (err) {
+      setPyRun({ status: 'failed', exitCode: 1, stdout: '', stderr: err.message || 'Ошибка отправки в Python' });
+    }
+  };
+
+  const isRunning = pyRun && (pyRun.status === 'pending' || pyRun.status === 'running');
+
   return (
     <div className="code-card">
       <div className="code-card-header">
         <span>{lang}</span>
-        <button type="button" className="code-card-copy" onClick={copyCode}>
-          {copied ? 'Скопировано ✓' : 'Копировать код'}
-        </button>
+        <div className="code-card-actions">
+          {isPython && (
+            <button
+              type="button"
+              className="code-card-run"
+              onClick={runPython}
+              disabled={isRunning}
+              title="Выполнить этот Python-код на локальном ПК через воркер"
+            >
+              {isRunning ? '⏳ Выполняется...' : '▶ Запустить в Python'}
+            </button>
+          )}
+          <button type="button" className="code-card-copy" onClick={copyCode}>
+            {copied ? 'Скопировано ✓' : 'Копировать код'}
+          </button>
+        </div>
       </div>
       <pre><code {...props}>{rawCode}</code></pre>
+
+      {pyRun && (
+        <div className="py-console">
+          <div className="py-console-head">
+            <span>
+              Python: {pyRun.status === 'pending' ? 'в очереди (нужен npm run worker)...' : pyRun.status === 'running' ? 'выполняется...' : pyRun.exitCode === 0 ? '✓ Успешно (' + (pyRun.durationMs || 0) + ' мс)' : '✕ Ошибка (код ' + pyRun.exitCode + ', ' + (pyRun.durationMs || 0) + ' мс)'}
+            </span>
+            {pyRun.status === 'failed' && onFixPythonError && (
+              <button
+                type="button"
+                className="py-fix-btn"
+                onClick={() => onFixPythonError(rawCode, pyRun.stderr || 'Unknown Python error')}
+              >
+                🔧 Починить ошибку с ИИ
+              </button>
+            )}
+          </div>
+          {pyRun.stdout && <div className="py-stdout">{pyRun.stdout}</div>}
+          {pyRun.stderr && <div className="py-stderr">{pyRun.stderr}</div>}
+          {!pyRun.stdout && !pyRun.stderr && pyRun.status === 'completed' && (
+            <div style={{ color: '#94A3B8', fontSize: '11px' }}>(Скрипт завершился без текстового вывода)</div>
+          )}
+          {Array.isArray(pyRun.outputImages) && pyRun.outputImages.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '10px' }}>
+              {pyRun.outputImages.map((img, idx) => (
+                <img
+                  key={idx}
+                  src={'data:' + img.mimeType + ';base64,' + img.data}
+                  alt={img.name || 'Python plot'}
+                  style={{ maxWidth: '100%', maxHeight: '360px', borderRadius: '8px', background: '#FFFFFF' }}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -435,6 +534,27 @@ export function AgentChatCluster({
   const applyQuickPrompt = (template) => {
     setInput((prev) => (prev.trim() ? template + prev : template));
     textareaRef.current?.focus();
+  };
+
+  const handleFixPythonError = (failedCode, stderrText) => {
+    const fence = String.fromCharCode(96).repeat(3);
+    const fixPrompt =
+      'При выполнении этого Python-кода возникла ошибка. Исправь код и верни рабочую версию:\n\n' +
+      fence + 'python\n' + failedCode + '\n' + fence + '\n\nОшибка:\n' +
+      fence + '\n' + stderrText + '\n' + fence;
+
+    const styleDirective = RESPONSE_STYLES[responseStyle]?.directive || '';
+    const combinedSystem = [systemInstruction, styleDirective].filter(Boolean).join('\n\n');
+
+    enqueueMultimodal({
+      tempId: crypto.randomUUID(),
+      text: fixPrompt,
+      preferredTier,
+      notebookId: activeNotebookId,
+      chatId: activeChatId,
+      ...(combinedSystem ? { systemInstruction: combinedSystem } : {}),
+      createdAt: Date.now()
+    });
   };
 
   const handleCopy = async (id, text) => {
@@ -811,7 +931,7 @@ export function AgentChatCluster({
                     </div>
                     {msg.partialResponse ? (
                       <div className="md-body" style={{ fontSize: '14px', lineHeight: 1.6, opacity: 0.92 }}>
-                        <ReactMarkdown components={{ code: CodeBlock }}>
+                        <ReactMarkdown components={{ code: (p) => <CodeBlock {...p} onFixPythonError={handleFixPythonError} /> }}>
                           {msg.partialResponse}
                         </ReactMarkdown>
                       </div>
@@ -940,7 +1060,7 @@ export function AgentChatCluster({
 
                     {!isCollapsed && (
                       <div className="md-body" style={{ fontSize: '14px', lineHeight: 1.6, marginTop: '8px' }}>
-                        <ReactMarkdown components={{ code: CodeBlock }}>
+                        <ReactMarkdown components={{ code: (p) => <CodeBlock {...p} onFixPythonError={handleFixPythonError} /> }}>
                           {msg.agentResponse}
                         </ReactMarkdown>
                       </div>
