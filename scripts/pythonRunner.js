@@ -3,13 +3,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, '..');
 
 const TIMEOUT_MS = 30000;
 const MAX_OUTPUT_CHARS = 60000;
 const MAX_IMAGE_BYTES = 320000;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_EXPORT_FILES = 10;
+const MIN_EXPORT_BYTES = 16;
 const NOBODY = 65534;
+
+const ALLOWED_EXPORT_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.webp', '.svg',
+  '.xlsx', '.xls', '.csv', '.tsv',
+  '.pdf', '.docx', '.txt', '.json', '.html'
+]);
 
 // Только асинхронно: пока процесс ждет синхронную команду, он не читает вывод контейнера,
 // и Docker не может остановить контейнер, который непрерывно печатает (взаимная блокировка).
@@ -62,6 +74,50 @@ export function collectImages(dir) {
     images.push({ name, mimeType: 'image/png', data: fs.readFileSync(full).toString('base64') });
   }
   return images;
+}
+
+// Безопасное копирование созданных файлов из песочницы в локальную папку Projects/
+export function exportArtifactsToProjects(workDir, env = process.env) {
+  if (String(env.PYTHON_EXPORT_DIR || '').toLowerCase() === 'off') return [];
+  const exportDir = path.resolve(ROOT_DIR, env.PYTHON_EXPORT_DIR || 'Projects');
+  const saved = [];
+
+  function walk(dir, depth) {
+    if (depth > 4 || saved.length >= MAX_EXPORT_FILES) return;
+    for (const entry of fs.readdirSync(dir).sort()) {
+      if (saved.length >= MAX_EXPORT_FILES) break;
+      if (entry === 'script.py' || entry.startsWith('.')) continue;
+      const full = path.join(dir, entry);
+      let stat;
+      try {
+        stat = fs.lstatSync(full);
+      } catch (_e) {
+        continue;
+      }
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) {
+        walk(full, depth + 1);
+        continue;
+      }
+      if (!stat.isFile() || stat.size < MIN_EXPORT_BYTES || stat.size > MAX_FILE_BYTES) continue;
+
+      // Берём только безопасное имя файла (защита от path traversal и путей Windows внутри Linux)
+      const base = path.basename(entry.replace(/\\/g, '/')).replace(/[<>:"/\\|?*]/g, '_');
+      const ext = path.extname(base).toLowerCase();
+      if (!base || !ALLOWED_EXPORT_EXTS.has(ext)) continue;
+
+      fs.mkdirSync(exportDir, { recursive: true });
+      fs.copyFileSync(full, path.join(exportDir, base));
+      saved.push(base);
+    }
+  }
+
+  try {
+    walk(workDir, 0);
+  } catch (_err) {
+    // Ошибка экспорта не должна ломать ответ воркера
+  }
+  return saved;
 }
 
 export const sandboxImage = (env = process.env) => env.PYTHON_SANDBOX_IMAGE || 'python:3.12-slim';
@@ -133,11 +189,19 @@ export async function runInSandbox(code, env = process.env) {
       });
     });
 
+    const outputImages = collectImages(workDir);
+    const savedFiles = result.exitCode === 0 ? exportArtifactsToProjects(workDir, env) : [];
+    let finalStdout = result.stdout.slice(0, MAX_OUTPUT_CHARS);
+    if (savedFiles.length > 0) {
+      const exportNote = '\n[Projects] Сохранено на ПК: ' + savedFiles.map((f) => 'Projects\\' + f).join(', ');
+      finalStdout = finalStdout.slice(0, MAX_OUTPUT_CHARS - exportNote.length) + exportNote;
+    }
+
     return {
       exitCode: result.exitCode,
-      stdout: result.stdout.slice(0, MAX_OUTPUT_CHARS),
+      stdout: finalStdout,
       stderr: result.stderr.slice(0, MAX_OUTPUT_CHARS),
-      outputImages: collectImages(workDir),
+      outputImages,
       durationMs: Date.now() - startMs
     };
   } finally {
