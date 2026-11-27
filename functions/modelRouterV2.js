@@ -269,7 +269,18 @@ export async function generateWithCascadeFallback(ai, routeDecision, contents, s
       const modelConfig = getModelGenerationConfig(model);
       const baseConfig = { ...modelConfig, maxOutputTokens: Math.min(modelConfig.maxOutputTokens, maxOutputCap) };
       const config = systemInstruction && systemInstruction.trim() ? { ...baseConfig, systemInstruction: systemInstruction.trim() } : baseConfig;
-      const stream = await ai.models.generateContentStream({ model, config, contents });
+      const useSearch = String(process.env.ENABLE_GOOGLE_SEARCH || 'true').toLowerCase() !== 'false';
+      const reqConfig = useSearch ? { ...config, tools: [{ googleSearch: {} }] } : config;
+      let stream;
+      try {
+        stream = await ai.models.generateContentStream({ model, config: reqConfig, contents });
+      } catch (toolErr) {
+        if (useSearch && /tool|search|grounding/i.test(String(toolErr?.message || ''))) {
+          stream = await ai.models.generateContentStream({ model, config, contents });
+        } else {
+          throw toolErr;
+        }
+      }
       return {
         stream,
         usedModel: model,

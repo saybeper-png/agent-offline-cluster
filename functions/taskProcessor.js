@@ -133,6 +133,7 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
     const runtimeHeader =
       'Текущая дата и время (' + config.timeZone + '): ' + nowStr + '.\n' +
       'Считай эту дату актуальным настоящим временем (не будущим).\n' +
+      'У тебя подключён живой поиск Google Search — используй его для актуальных курсов валют, новостей, погоды и событий, не отвечай что у тебя нет интернета.\n' +
       'Среда Python: Linux Docker без GUI; графики сохраняй через plt.savefig("chart.png", dpi=130, bbox_inches="tight") без plt.show() и без путей D:\\. ' +
       netHint;
     const userSys = typeof task.systemInstruction === 'string' ? task.systemInstruction.trim() : '';
