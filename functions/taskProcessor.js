@@ -119,7 +119,24 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
       logger.warn('[Task] history unavailable: ' + err.message);
     }
     const contents = buildSlidingWindowContents(history, { ...task, tempId }, CONTEXT_HISTORY_LIMIT);
-    const systemInstruction = typeof task.systemInstruction === 'string' ? task.systemInstruction : '';
+    const nowStr = new Intl.DateTimeFormat('ru-RU', {
+      timeZone: config.timeZone,
+      dateStyle: 'full',
+      timeStyle: 'short'
+    }).format(new Date());
+    const netHint =
+      config.pythonNetMode === 'allowlist'
+        ? 'Сеть Python: белый список доменов (' + (config.pythonAllowedDomains || []).join(', ') + ').'
+        : config.pythonNetMode === 'full'
+          ? 'Сеть Python: полная сеть (временно).'
+          : 'Сеть Python: отключена (не используй requests/yfinance).';
+    const runtimeHeader =
+      'Текущая дата и время (' + config.timeZone + '): ' + nowStr + '.\n' +
+      'Считай эту дату актуальным настоящим временем (не будущим).\n' +
+      'Среда Python: Linux Docker без GUI; графики сохраняй через plt.savefig("chart.png", dpi=130, bbox_inches="tight") без plt.show() и без путей D:\\. ' +
+      netHint;
+    const userSys = typeof task.systemInstruction === 'string' ? task.systemInstruction.trim() : '';
+    const systemInstruction = userSys ? runtimeHeader + '\n\n' + userSys : runtimeHeader;
     inputTokens = estimateInputTokens(contents, systemInstruction);
 
     const ai = getAI();
