@@ -269,13 +269,19 @@ export async function generateWithCascadeFallback(ai, routeDecision, contents, s
       const modelConfig = getModelGenerationConfig(model);
       const baseConfig = { ...modelConfig, maxOutputTokens: Math.min(modelConfig.maxOutputTokens, maxOutputCap) };
       const config = systemInstruction && systemInstruction.trim() ? { ...baseConfig, systemInstruction: systemInstruction.trim() } : baseConfig;
-      const useSearch = String(process.env.ENABLE_GOOGLE_SEARCH || 'true').toLowerCase() !== 'false';
+      const searchEnabled = String(process.env.ENABLE_GOOGLE_SEARCH || 'true').toLowerCase() !== 'false';
+      const lastTurn = Array.isArray(contents) ? contents[contents.length - 1] : null;
+      const promptText = (lastTurn?.parts || []).map((pt) => pt.text || '').join(' ');
+      const needsLiveWeb = /(курс|доллар|евро|рубл|новост|погод|сегодня|сейчас|актуальн|цена|котировк|найди|поищ|2026|2027|cbr|moex|bitcoin|btc|usd|eur)/i.test(promptText);
+      const useSearch = searchEnabled && needsLiveWeb;
       const reqConfig = useSearch ? { ...config, tools: [{ googleSearch: {} }] } : config;
       let stream;
       try {
         stream = await ai.models.generateContentStream({ model, config: reqConfig, contents });
       } catch (toolErr) {
-        if (useSearch && /tool|search|grounding/i.test(String(toolErr?.message || ''))) {
+        const msg = String(toolErr?.message || '');
+        if (useSearch && (toolErr?.status === 429 || /tool|search|grounding|429|RESOURCE_EXHAUSTED|quota/i.test(msg))) {
+          console.warn('[Search] Fallback without googleSearch on ' + model + ': ' + msg.slice(0, 120));
           stream = await ai.models.generateContentStream({ model, config, contents });
         } else {
           throw toolErr;
