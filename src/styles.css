@@ -9,7 +9,7 @@
   --bg-input: #EFEFEF;
   --text-primary: #111111;
   --text-secondary: #333333;
-  --text-muted: #767676;
+  --text-muted: #595959;
   --border: #EFEFEF;
   --border-strong: #DCDCDC;
   --accent: #E60023;
@@ -1133,14 +1133,14 @@ body {
   padding: 3px 10px;
   border-radius: 999px;
   border: none;
-  background: #10B981;
+  background: #047857;
   color: #FFFFFF;
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
 }
 
-.code-card-run:hover:not(:disabled) { background: #059669; }
+.code-card-run:hover:not(:disabled) { background: #065F46; }
 .code-card-run:disabled { opacity: 0.6; cursor: wait; }
 
 .py-console {
@@ -1197,3 +1197,13 @@ body {
   font-size: 13px;
   word-break: break-word;
 }
+
+
+/* === UI/UX Audit: A11y & GFM === */
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.md-body table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+.md-body th, .md-body td { border: 1px solid var(--border-strong); padding: 6px 10px; text-align: left; }
+.md-body th { background: var(--bg-subtle); font-weight: 600; }

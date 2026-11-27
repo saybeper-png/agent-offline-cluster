@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { doc, setDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from './firebaseClient.js';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { previewTaskExecution, resolvePreviewModel } from './utils/tokenEstimator.js';
 import { MODEL_META } from './ModelTelemetryDashboard.jsx';
 import { bundleFromFolderFileList, bundleFromZipFile, isSecretFileName, containsSecret } from './utils/projectBundler.js';
@@ -170,7 +171,7 @@ function CodeBlock({ inline, className, children, onFixPythonError, ...props }) 
               className="code-card-run"
               onClick={runPython}
               disabled={isRunning}
-              title="Выполнить этот Python-код на локальном ПК через воркер"
+              title="Выполнить этот Python-код на локальном ПК через воркер" aria-label="Выполнить этот Python-код на локальном ПК через воркер"
             >
               {isRunning ? '⏳ Выполняется...' : '▶ Запустить в Python'}
             </button>
@@ -658,7 +659,7 @@ export function AgentChatCluster({
               </div>
             )}
 
-            <textarea
+            <textarea aria-label="Поле ввода сообщения для ИИ-агента"
               ref={textareaRef}
               rows={2}
               value={input}
@@ -681,7 +682,7 @@ export function AgentChatCluster({
                   type="button"
                   className="tool-pill"
                   onClick={() => fileInputRef.current?.click()}
-                  title="Прикрепить один текстовый файл или код"
+                  title="Прикрепить один текстовый файл или код" aria-label="Прикрепить один текстовый файл или код"
                 >
                   📎 Файл
                 </button>
@@ -689,7 +690,7 @@ export function AgentChatCluster({
                   type="button"
                   className="tool-pill"
                   onClick={() => folderInputRef.current?.click()}
-                  title="Прикрепить целую папку проекта (автофильтр node_modules/.git)"
+                  title="Прикрепить целую папку проекта (автофильтр node_modules/.git)" aria-label="Прикрепить целую папку проекта (автофильтр node_modules/.git)"
                 >
                   📁 Папка
                 </button>
@@ -697,7 +698,7 @@ export function AgentChatCluster({
                   type="button"
                   className="tool-pill"
                   onClick={() => zipInputRef.current?.click()}
-                  title="Прикрепить ZIP-архив проекта"
+                  title="Прикрепить ZIP-архив проекта" aria-label="Прикрепить ZIP-архив проекта"
                 >
                   📦 ZIP
                 </button>
@@ -705,7 +706,7 @@ export function AgentChatCluster({
                   type="button"
                   className="tool-pill"
                   onClick={() => imageInputRef.current?.click()}
-                  title="Прикрепить скриншот или фото (также работает Ctrl+V)"
+                  title="Прикрепить скриншот или фото (также работает Ctrl+V)" aria-label="Прикрепить скриншот или фото (также работает Ctrl+V)"
                 >
                   🖼 Фото
                 </button>
@@ -713,7 +714,7 @@ export function AgentChatCluster({
                   type="button"
                   className={'tool-pill' + (isListening ? ' recording' : '')}
                   onClick={handleToggleVoice}
-                  title="Голосовой ввод / запись аудио в Firefox и Chrome"
+                  title="Голосовой ввод / запись аудио в Firefox и Chrome" aria-label="Голосовой ввод / запись аудио в Firefox и Chrome"
                 >
                   {isListening ? '⏹ Стоп' : '🎤 Голос'}
                 </button>
@@ -903,7 +904,7 @@ export function AgentChatCluster({
                       type="button"
                       className="icon-btn"
                       onClick={() => handleEditAndResend(msg.text)}
-                      title="Скопировать запрос в поле ввода для правки"
+                      title="Скопировать запрос в поле ввода для правки" aria-label="Скопировать запрос в поле ввода для правки"
                     >
                       ✎
                     </button>
@@ -912,7 +913,7 @@ export function AgentChatCluster({
                         type="button"
                         className={'star-btn' + (isPinned ? ' active' : '')}
                         onClick={() => onTogglePin(msg.tempId)}
-                        title={isPinned ? 'Убрать из избранного' : 'Закрепить в избранное'}
+                        title={isPinned ? 'Убрать из избранного' : 'Закрепить в избранное'} aria-label={isPinned ? 'Убрать из избранного' : 'Закрепить в избранное'}
                       >
                         {isPinned ? '★' : '☆'}
                       </button>
@@ -922,7 +923,7 @@ export function AgentChatCluster({
                         type="button"
                         className="icon-btn"
                         onClick={() => deleteTask(msg.tempId)}
-                        title="Удалить задачу"
+                        title="Удалить задачу" aria-label="Удалить задачу"
                       >
                         ✕
                       </button>
@@ -959,7 +960,7 @@ export function AgentChatCluster({
                     </div>
                     {msg.partialResponse ? (
                       <div className="md-body" style={{ fontSize: '14px', lineHeight: 1.6, opacity: 0.92 }}>
-                        <ReactMarkdown components={markdownComponents}>
+                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                           {msg.partialResponse}
                         </ReactMarkdown>
                       </div>
@@ -1088,7 +1089,7 @@ export function AgentChatCluster({
 
                     {!isCollapsed && (
                       <div className="md-body" style={{ fontSize: '14px', lineHeight: 1.6, marginTop: '8px' }}>
-                        <ReactMarkdown components={markdownComponents}>
+                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                           {msg.agentResponse}
                         </ReactMarkdown>
                       </div>
