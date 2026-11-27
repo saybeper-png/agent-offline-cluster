@@ -40,3 +40,5 @@ mcp_servers.json
 
 functions/.secret.local
 *.ps1
+
+Projects/
