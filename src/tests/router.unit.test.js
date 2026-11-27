@@ -205,6 +205,7 @@ describe('Agent Offline Cluster v2.5.1 Verification Suite', () => {
     const now = 1_700_000_000_000;
     expect(canAcquireLease(undefined, now)).toBe(false);
     expect(canAcquireLease({ agentStatus: 'completed' }, now)).toBe(false);
+    expect(canAcquireLease({ agentStatus: 'cancelled' }, now)).toBe(false);
     expect(canAcquireLease({ agentStatus: 'pending' }, now)).toBe(true);
     expect(
       canAcquireLease(

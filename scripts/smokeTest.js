@@ -17,6 +17,10 @@ async function runSmokeTest() {
   console.log('[SmokeTest] Creating test task ' + tempId + ' in project ' + projectId + '...');
 
   try {
+    if (!process.env.FIRESTORE_EMULATOR_HOST) {
+      throw new Error('Smoke-тест запускается только на эмуляторе: он создает тестового пользователя');
+    }
+    await db.collection('allowed_users').doc('smoke_test_user').set({ addedAt: Date.now() });
     await docRef.set({
       userId: 'smoke_test_user',
       text: 'Спроектируй отказоустойчивую архитектуру транзакций с защитой от race condition и deadlock.',

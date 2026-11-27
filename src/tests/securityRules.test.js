@@ -47,6 +47,12 @@ afterAll(async () => {
 beforeEach(async () => {
   if (testEnv) {
     await testEnv.clearFirestore();
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const adminDb = context.firestore();
+      for (const uid of ['alice', 'bob', 'user_1']) {
+        await setDoc(doc(adminDb, 'allowed_users', uid), { addedAt: 1 });
+      }
+    });
   }
 });
 
@@ -277,6 +283,23 @@ describe('Firestore Security Rules — Agent Offline Cluster v2.5.1', () => {
       );
 
       await assertFails(deleteDoc(convRef));
+    });
+  });
+
+  describe('Access allowlist', () => {
+    test('10. denies a signed-in user who is not in allowed_users', async () => {
+      const db = testEnv.authenticatedContext('mallory').firestore();
+      await assertFails(setDoc(doc(db, 'agent_history', 't_m'), { userId: 'mallory', text: 'x', agentStatus: 'pending' }));
+      await assertFails(setDoc(doc(db, 'agent_python_runs', 'r_m'), { userId: 'mallory', code: 'print(1)', status: 'pending' }));
+      await assertFails(setDoc(doc(db, 'agent_workspaces', 'mallory'), { pinnedIds: [] }));
+      await assertFails(setDoc(doc(db, 'allowed_users', 'mallory'), { addedAt: 1 }));
+    });
+
+    test('11. allows an allowed user to use python queue and workspace subcollections only for self', async () => {
+      const db = testEnv.authenticatedContext('alice').firestore();
+      await assertSucceeds(setDoc(doc(db, 'agent_python_runs', 'r_a'), { userId: 'alice', code: 'print(1)', status: 'pending', createdAt: 1 }));
+      await assertSucceeds(setDoc(doc(db, 'agent_workspaces', 'alice', 'notes', 'n1'), { id: 'n1' }));
+      await assertFails(setDoc(doc(db, 'agent_workspaces', 'bob', 'notes', 'n1'), { id: 'n1' }));
     });
   });
 });

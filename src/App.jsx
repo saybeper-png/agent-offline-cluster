@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { doc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db, signInWithGoogleAccount, signOutToAnonymous } from './firebaseClient.js';
+import { signInWithGoogleAccount, signOutToAnonymous } from './firebaseClient.js';
 import './styles.css';
 import { SidebarNotebooks } from './SidebarNotebooks.jsx';
 import { ModelTelemetryDashboard } from './ModelTelemetryDashboard.jsx';
@@ -9,6 +8,8 @@ import { NotebookSettingsModal } from './NotebookSettingsModal.jsx';
 import { GlobalSearchModal } from './GlobalSearchModal.jsx';
 import { RightCalendarPanel } from './RightCalendarPanel.jsx';
 import { useOfflineCluster } from './hooks/useOfflineCluster.js';
+import { useWorkspaceSync } from './hooks/useWorkspaceSync.js';
+import { hashValue } from './utils/workspaceModel.js';
 
 const STORAGE_KEY_NOTEBOOKS = 'aoc_notebooks_v1';
 const STORAGE_KEY_PINS = 'aoc_pinned_ids_v1';
@@ -24,6 +25,11 @@ const DEFAULT_NOTEBOOKS = [
   }
 ];
 
+const isPristineWorkspace = (state) =>
+  hashValue(state.notebooks) === hashValue(DEFAULT_NOTEBOOKS) &&
+  state.pinnedIds.length === 0 &&
+  state.notebookTasks.length === 0;
+
 function loadNotebooks() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_NOTEBOOKS);
@@ -34,6 +40,8 @@ function loadNotebooks() {
   } catch (_e) {}
   return DEFAULT_NOTEBOOKS;
 }
+
+const localDateKey = () => new Intl.DateTimeFormat('en-CA').format(new Date());
 
 function loadPinnedIds() {
   try {
@@ -128,6 +136,10 @@ export function App() {
 
   const {
     user,
+    authReady,
+    accessGranted,
+    hasOlder,
+    loadOlder,
     messages,
     dailyLimit,
     todayUsedTokens,
@@ -142,58 +154,35 @@ export function App() {
   } = useOfflineCluster();
 
   const restoreInputRef = useRef(null);
-  const skipNextCloudPushRef = useRef(false);
-  const workspaceLoadedRef = useRef(false);
 
-  // Real-time cloud sync for Notebooks, Roles, Context Notes, Pins & Calendar Tasks (agent_workspaces/{uid})
-  useEffect(() => {
-    if (!user?.uid) return;
-    const wsRef = doc(db, 'agent_workspaces', user.uid);
-    const unsub = onSnapshot(
-      wsRef,
-      (snap) => {
-        workspaceLoadedRef.current = true;
-        if (!snap.exists()) return;
-        const data = snap.data();
-        skipNextCloudPushRef.current = true;
-        if (Array.isArray(data.notebooks) && data.notebooks.length > 0) {
-          setNotebooks(data.notebooks);
-        }
-        if (Array.isArray(data.pinnedIds)) {
-          setPinnedIds(data.pinnedIds);
-        }
-        if (Array.isArray(data.notebookTasks)) {
-          setNotebookTasks(data.notebookTasks);
-        }
-      },
-      () => {
-        workspaceLoadedRef.current = true;
-      }
-    );
-    return () => unsub();
-  }, [user?.uid]);
+  // Cloud sync: каждый блокнот и каждая заметка в своем документе
+  const workspaceState = useMemo(
+    () => ({ notebooks, pinnedIds, notebookTasks }),
+    [notebooks, pinnedIds, notebookTasks]
+  );
+  const applyWorkspace = useCallback((next) => {
+    // Без этой проверки слияние создавало бы бесконечный цикл обновлений
+    const keep = (value) => (prev) => (hashValue(prev) === hashValue(value) ? prev : value);
+    setNotebooks(keep(next.notebooks));
+    setPinnedIds(keep(next.pinnedIds));
+    setNotebookTasks(keep(next.notebookTasks));
+  }, []);
+  const resetWorkspace = useCallback(() => {
+    setNotebooks(DEFAULT_NOTEBOOKS);
+    setPinnedIds([]);
+    setNotebookTasks([]);
+  }, []);
+  const { syncError } = useWorkspaceSync({
+    uid: user?.uid,
+    enabled: Boolean(accessGranted),
+    state: workspaceState,
+    applyState: applyWorkspace,
+    resetState: resetWorkspace,
+    isPristine: isPristineWorkspace
+  });
 
-  // Debounced push of workspace changes to Firestore
-  useEffect(() => {
-    if (!user?.uid || !workspaceLoadedRef.current) return;
-    if (skipNextCloudPushRef.current) {
-      skipNextCloudPushRef.current = false;
-      return;
-    }
-    const timer = setTimeout(() => {
-      setDoc(
-        doc(db, 'agent_workspaces', user.uid),
-        {
-          notebooks,
-          pinnedIds,
-          notebookTasks,
-          updatedAt: serverTimestamp()
-        },
-        { merge: true }
-      ).catch(() => {});
-    }, 800);
-    return () => clearTimeout(timer);
-  }, [notebooks, pinnedIds, notebookTasks, user?.uid]);
+  // В продакшене старый анонимный сеанс не должен получить доступ: предлагаем войти через Google
+  const isStaleAnonymous = Boolean(user?.isAnonymous) && accessGranted === false && !import.meta.env?.DEV;
 
   const handleGoogleSignIn = useCallback(async () => {
     try {
@@ -206,7 +195,7 @@ export function App() {
   }, []);
 
   const handleSignOut = useCallback(async () => {
-    if (!window.confirm('Выйти из Google-аккаунта и вернуться в локальный анонимный режим?')) return;
+    if (!window.confirm('Выйти из Google-аккаунта?')) return;
     try {
       await signOutToAnonymous();
     } catch (_e) {}
@@ -440,7 +429,7 @@ export function App() {
         id: 'nt_' + crypto.randomUUID().slice(0, 8),
         notebookId: notebookId || 'nb_default',
         title,
-        date: date || new Date().toISOString().slice(0, 10),
+        date: date || localDateKey(),
         time: time || '',
         done: false,
         createdAt: Date.now()
@@ -452,7 +441,7 @@ export function App() {
   const handleQuickAddNotebookTask = useCallback((nbId) => {
     const title = window.prompt('Текст новой задачи для блокнота:', '');
     if (!title || !title.trim()) return;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDateKey();
     const date = window.prompt('Дата задачи (ГГГГ-ММ-ДД):', today) || today;
     handleAddNotebookTask({ notebookId: nbId, title: title.trim(), date: date.trim(), time: '12:00' });
     setRightPanelOpen(true);
@@ -571,6 +560,19 @@ export function App() {
 
       <AgentChatCluster
         headerSlot={
+          <>
+          {authReady && (!user || isStaleAnonymous) && (
+            <div className="access-banner">
+              Для синхронизации и отправки запросов войдите через Google.{' '}
+              <button type="button" className="btn-primary" onClick={handleGoogleSignIn}>Войти</button>
+            </div>
+          )}
+          {user && !isStaleAnonymous && accessGranted === false && (
+            <div className="access-banner">
+              Доступ не выдан. Владелец проекта должен выполнить: <code>npm run allow-user -- {user.email || user.uid}</code>
+            </div>
+          )}
+          {syncError && <div className="access-banner">{syncError}</div>}
           <ModelTelemetryDashboard
             dailyLimit={dailyLimit}
             todayUsedTokens={todayUsedTokens}
@@ -605,6 +607,7 @@ export function App() {
             onClearFailed={handleClearFailed}
             onChangeDailyLimit={updateDailyLimit}
           />
+          </>
         }
         messages={activeChatMessages}
         activeNotebookId={activeNotebook.id}
@@ -614,6 +617,8 @@ export function App() {
         onTogglePin={handleTogglePin}
         dailyLimit={dailyLimit}
         todayUsedTokens={todayUsedTokens}
+        hasOlder={hasOlder}
+        onLoadOlder={loadOlder}
         enqueueMultimodal={handleEnqueue}
         retryFailedTask={retryFailedTask}
         cancelProcessingTask={cancelProcessingTask}

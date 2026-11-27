@@ -1190,3 +1190,10 @@ body {
 }
 
 .py-fix-btn:hover { background: rgba(239, 68, 68, 0.3); }
+.access-banner {
+  padding: 10px 16px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  word-break: break-word;
+}

@@ -2,9 +2,9 @@ module.exports = {
   apps: [
     {
       name: 'agent-offline-worker',
-      script: 'scripts/localWorker.js',
+      script: 'scripts/worker.js',
       interpreter: 'node',
-      node_args: '--env-file=.env',
+      node_args: '--use-env-proxy --env-file=.env',
       env: {
         https_proxy: 'http://127.0.0.1:7890',
         NODE_ENV: 'production'

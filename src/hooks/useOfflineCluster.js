@@ -8,10 +8,11 @@ import {
   query,
   where,
   orderBy,
+  limit,
   onSnapshot,
   serverTimestamp
 } from 'firebase/firestore';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onIdTokenChanged } from 'firebase/auth';
 import { auth, db, ensureAuthenticatedUser, syncBrowserTimeZone } from '../firebaseClient.js';
 import {
   saveToOfflineQueue,
@@ -19,19 +20,42 @@ import {
   removeFromChatCache,
   getAllOfflineQueuedTasks,
   upsertChatCacheItems,
-  getCachedChatHistory
+  getCachedChatHistory,
+  clearChatCache
 } from '../utils/db.js';
 import {
   DEFAULT_DAILY_TOKEN_LIMIT,
   sanitizeDailyLimit,
-  mergeServerAndOfflineMessages
+  mergeServerAndOfflineMessages,
+  getLocalDateString,
+  DEFAULT_TIMEZONE
 } from '../../functions/modelRouterV2.js';
+
+const HISTORY_PAGE_SIZE = 50;
+const OWNER_KEY = 'aoc_cache_owner';
+const ANONYMOUS_OFFLINE = 'anonymous_offline';
+
+const belongsTo = (item, uid) => !item.userId || item.userId === ANONYMOUS_OFFLINE || item.userId === uid;
+
+function readOwner() {
+  try { return localStorage.getItem(OWNER_KEY); } catch (_e) { return null; }
+}
+
+function toUserState(u) {
+  if (!u) return null;
+  return { uid: u.uid, isAnonymous: u.isAnonymous, displayName: u.displayName, email: u.email, photoURL: u.photoURL };
+}
 
 export function useOfflineCluster() {
   const [user, setUser] = useState(null);
   const [messages, setMessages] = useState([]);
   const [dailyLimit, setDailyLimit] = useState(DEFAULT_DAILY_TOKEN_LIMIT);
-  const [todayUsedTokens, setTodayUsedTokens] = useState(0);
+  const [usage, setUsage] = useState({ date: '', used: 0, timeZone: DEFAULT_TIMEZONE });
+  const [authReady, setAuthReady] = useState(false);
+  // null — еще неизвестно, true/false — есть ли UID в allowed_users
+  const [accessGranted, setAccessGranted] = useState(null);
+  const [pageLimit, setPageLimit] = useState(HISTORY_PAGE_SIZE);
+  const [hasOlder, setHasOlder] = useState(false);
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -42,125 +66,178 @@ export function useOfflineCluster() {
   const latestServerDocsRef = useRef([]);
 
   const syncMergedState = useCallback(async (serverDocs) => {
-    const offlineQueued = await getAllOfflineQueuedTasks().catch(() => []);
+    const owner = readOwner();
+    const offlineQueued = (await getAllOfflineQueuedTasks().catch(() => []))
+      .filter((item) => belongsTo(item, owner));
     setPendingQueueCount(offlineQueued.length);
     const merged = mergeServerAndOfflineMessages(serverDocs, offlineQueued);
     setMessages(merged);
     await upsertChatCacheItems(merged).catch(() => {});
   }, []);
 
+  const flushingRef = useRef(false);
+
   const flushOfflineQueue = useCallback(
     async (uid) => {
-      if (!uid || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
-      const queued = await getAllOfflineQueuedTasks();
-      setPendingQueueCount(queued.length);
-
-      for (const item of queued) {
-        try {
-          const docRef = doc(db, 'agent_history', item.tempId);
-          await setDoc(docRef, {
-            userId: uid,
-            text: item.text,
-            preferredTier: item.preferredTier || 'auto',
-            notebookId: item.notebookId || 'nb_default',
-            chatId: item.chatId || 'chat_default',
-            ...(item.systemInstruction ? { systemInstruction: item.systemInstruction } : {}),
-            ...(item.inlineImage ? { inlineImage: item.inlineImage } : {}),
-            ...(item.inlineAudio ? { inlineAudio: item.inlineAudio } : {}),
-            agentStatus: 'pending',
-            createdAt: item.createdAt || Date.now()
-          });
-          await removeFromOfflineQueue(item.tempId);
-        } catch (_err) {
-          // Remains in offline_queue for next online event
+      if (!uid || flushingRef.current || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      flushingRef.current = true;
+      try {
+        // Повторяем, пока в очереди появляются новые задачи
+        const attempted = new Set();
+        for (;;) {
+          const queued = (await getAllOfflineQueuedTasks())
+            .filter((item) => belongsTo(item, uid) && !item.syncError && !attempted.has(item.tempId));
+          if (queued.length === 0) break;
+          for (const item of queued) {
+            attempted.add(item.tempId);
+            try {
+              await setDoc(doc(db, 'agent_history', item.tempId), {
+                userId: uid,
+                text: item.text,
+                preferredTier: item.preferredTier || 'auto',
+                notebookId: item.notebookId || 'nb_default',
+                chatId: item.chatId || 'chat_default',
+                ...(item.systemInstruction ? { systemInstruction: item.systemInstruction } : {}),
+                ...(item.inlineImage ? { inlineImage: item.inlineImage } : {}),
+                ...(item.inlineAudio ? { inlineAudio: item.inlineAudio } : {}),
+                agentStatus: 'pending',
+                createdAt: item.createdAt || Date.now()
+              });
+              await removeFromOfflineQueue(item.tempId);
+            } catch (err) {
+              if (err?.code === 'permission-denied' || err?.code === 'invalid-argument') {
+                if (latestServerDocsRef.current.some((d) => d.tempId === item.tempId)) {
+                  // Задача уже на сервере, локальная копия не нужна
+                  await removeFromOfflineQueue(item.tempId);
+                } else {
+                  await saveToOfflineQueue({
+                    ...item,
+                    agentStatus: 'failed',
+                    syncError: true,
+                    retryable: true,
+                    errorReason: 'Сервер отклонил запрос: проверьте доступ и размер вложений.'
+                  });
+                }
+              }
+              // Сетевые ошибки: задача остается в очереди
+            }
+          }
         }
+      } finally {
+        flushingRef.current = false;
+        await syncMergedState(latestServerDocsRef.current);
       }
-      await syncMergedState(latestServerDocsRef.current);
     },
     [syncMergedState]
   );
 
+  // Постоянная подписка на авторизацию: вход, выход, смена и привязка аккаунта
   useEffect(() => {
-    let unsubHistory = null;
-    let unsubConv = null;
-    let unsubWorker = null;
-    const tickId = setInterval(() => setClockTick(Date.now()), 15000);
+    ensureAuthenticatedUser().catch(() => {});
+    return onIdTokenChanged(auth, async (authedUser) => {
+      const owner = readOwner();
+      if (authedUser && owner !== authedUser.uid) {
+        if (owner) {
+          latestServerDocsRef.current = [];
+          setMessages([]);
+          await clearChatCache().catch(() => {});
+        }
+        try { localStorage.setItem(OWNER_KEY, authedUser.uid); } catch (_e) {}
+      }
+      if (!authedUser) {
+        latestServerDocsRef.current = [];
+        setMessages([]);
+      }
+      setUser(toUserState(authedUser));
+      setAuthReady(true);
+    });
+  }, []);
 
+  useEffect(() => {
     Promise.all([getCachedChatHistory(), getAllOfflineQueuedTasks()])
       .then(([cached, queued]) => {
-        setPendingQueueCount(queued.length);
-        const initialMerged = mergeServerAndOfflineMessages(cached, queued);
-        if (initialMerged.length > 0) {
-          setMessages(initialMerged);
-        }
+        const owner = readOwner();
+        const mine = queued.filter((item) => belongsTo(item, owner));
+        setPendingQueueCount(mine.length);
+        const initial = mergeServerAndOfflineMessages(cached.filter((item) => belongsTo(item, owner)), mine);
+        if (initial.length > 0) setMessages(initial);
       })
       .catch(() => {});
-
-    ensureAuthenticatedUser().catch(() => {});
-    const unsubAuth = onAuthStateChanged(auth, (authedUser) => {
-      if (!authedUser) return;
-      if (unsubAuth) unsubAuth();
-      if (unsubHistory) unsubHistory();
-      if (unsubConv) unsubConv();
-      if (unsubWorker) unsubWorker();
-        setUser(authedUser);
-        syncBrowserTimeZone();
-        flushOfflineQueue(authedUser.uid);
-
-        const q = query(
-          collection(db, 'agent_history'),
-          where('userId', '==', authedUser.uid),
-          orderBy('createdAt', 'desc')
-        );
-
-        unsubHistory = onSnapshot(q, async (snap) => {
-          const serverDocs = snap.docs.map((d) => ({ tempId: d.id, ...d.data() }));
-          latestServerDocsRef.current = serverDocs;
-          await syncMergedState(serverDocs);
-        });
-
-        const convRef = doc(db, 'agent_conversations', authedUser.uid);
-        unsubConv = onSnapshot(convRef, (snap) => {
-          if (snap.exists()) {
-            const data = snap.data();
-            if (Number.isFinite(data.dailyTokenLimit)) {
-              setDailyLimit(sanitizeDailyLimit(data.dailyTokenLimit));
-            }
-            if (Number.isFinite(data.dailyTokensUsed)) {
-              setTodayUsedTokens(data.dailyTokensUsed);
-            }
-          }
-        });
-
-        const workerRef = doc(db, 'system_status', 'worker');
-        unsubWorker = onSnapshot(workerRef, (snap) => {
-          if (snap.exists()) {
-            const d = snap.data();
-            setWorkerOnlineFlag(Boolean(d.online));
-            setWorkerLastSeenMs(Number(d.lastSeenMs) || 0);
-          }
-        });
-    });
-
-    const handleOnline = () => {
-      setIsOnline(true);
-      if (user?.uid) flushOfflineQueue(user.uid);
-    };
+    const tickId = setInterval(() => setClockTick(Date.now()), 15000);
+    const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
-
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-
     return () => {
+      clearInterval(tickId);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
-      if (unsubAuth) unsubAuth();
-      if (unsubHistory) unsubHistory();
-      if (unsubConv) unsubConv();
-      if (unsubWorker) unsubWorker();
-      clearInterval(tickId);
     };
-  }, [flushOfflineQueue, syncMergedState, user?.uid]);
+  }, []);
+
+  useEffect(() => {
+    setAccessGranted(null);
+    setPageLimit(HISTORY_PAGE_SIZE);
+    setHasOlder(false);
+    if (!user?.uid) return undefined;
+    return onSnapshot(
+      doc(db, 'allowed_users', user.uid),
+      (snap) => {
+        // Пустой ответ из кэша без сети не означает отказ
+        if (!snap.exists() && snap.metadata.fromCache) return;
+        setAccessGranted(snap.exists());
+      },
+      () => setAccessGranted(false)
+    );
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (!user?.uid || !accessGranted) return undefined;
+    syncBrowserTimeZone();
+    const unsubConv = onSnapshot(doc(db, 'agent_conversations', user.uid), (snap) => {
+      const data = snap.data() || {};
+      if (Number.isFinite(data.dailyTokenLimit)) setDailyLimit(sanitizeDailyLimit(data.dailyTokenLimit));
+      setUsage({
+        date: data.dailyTokenDate || '',
+        used: Number.isFinite(data.dailyTokensUsed) ? data.dailyTokensUsed : 0,
+        timeZone: data.timeZone || DEFAULT_TIMEZONE
+      });
+    }, () => {});
+    const unsubWorker = onSnapshot(doc(db, 'system_status', 'worker'), (snap) => {
+      const d = snap.data();
+      if (!d) return;
+      setWorkerOnlineFlag(Boolean(d.online));
+      setWorkerLastSeenMs(Number(d.lastSeenMs) || 0);
+    }, () => {});
+    return () => {
+      unsubConv();
+      unsubWorker();
+    };
+  }, [user?.uid, accessGranted]);
+
+  useEffect(() => {
+    if (!user?.uid || !accessGranted) return undefined;
+    const q = query(
+      collection(db, 'agent_history'),
+      where('userId', '==', user.uid),
+      orderBy('createdAt', 'desc'),
+      limit(pageLimit)
+    );
+    return onSnapshot(q, async (snap) => {
+      const serverDocs = snap.docs.map((d) => ({ tempId: d.id, ...d.data() }));
+      latestServerDocsRef.current = serverDocs;
+      setHasOlder(snap.docs.length >= pageLimit);
+      await syncMergedState(serverDocs);
+    }, () => {});
+  }, [user?.uid, accessGranted, pageLimit, syncMergedState]);
+
+  useEffect(() => {
+    if (user?.uid && accessGranted && isOnline) flushOfflineQueue(user.uid).catch(() => {});
+  }, [user?.uid, accessGranted, isOnline, flushOfflineQueue]);
+
+  const loadOlder = useCallback(() => setPageLimit((n) => n + HISTORY_PAGE_SIZE), []);
+
+  const todayUsedTokens = usage.date === getLocalDateString(usage.timeZone) ? usage.used : 0;
 
   const enqueueMultimodal = useCallback(
     async (task) => {
@@ -180,22 +257,29 @@ export function useOfflineCluster() {
       await saveToOfflineQueue(enriched);
       await syncMergedState(latestServerDocsRef.current);
 
-      if (user?.uid && isOnline) {
+      if (user?.uid && accessGranted && isOnline) {
         await flushOfflineQueue(user.uid);
       }
     },
-    [flushOfflineQueue, isOnline, syncMergedState, user?.uid]
+    [accessGranted, flushOfflineQueue, isOnline, syncMergedState, user?.uid]
   );
 
   const retryFailedTask = useCallback(
     async (tempId) => {
       if (!user?.uid) return;
+      const local = (await getAllOfflineQueuedTasks()).find((item) => item.tempId === tempId);
+      if (local) {
+        const { syncError: _s, errorReason: _r, ...rest } = local;
+        await saveToOfflineQueue({ ...rest, agentStatus: 'pending' });
+        await flushOfflineQueue(user.uid);
+        return;
+      }
       const docRef = doc(db, 'agent_history', tempId);
       await updateDoc(docRef, {
         agentStatus: 'pending'
       });
     },
-    [user?.uid]
+    [flushOfflineQueue, user?.uid]
   );
 
   const cancelProcessingTask = useCallback(
@@ -250,6 +334,10 @@ export function useOfflineCluster() {
 
   return {
     user,
+    authReady,
+    accessGranted,
+    hasOlder,
+    loadOlder,
     messages,
     dailyLimit,
     todayUsedTokens,

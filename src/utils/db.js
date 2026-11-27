@@ -44,6 +44,11 @@ export async function removeFromChatCache(tempId) {
   await db.delete('chat_cache', tempId);
 }
 
+export async function clearChatCache() {
+  const db = await initDB();
+  await db.clear('chat_cache');
+}
+
 export async function getAllOfflineQueuedTasks() {
   const db = await initDB();
   return db.getAll('offline_queue');

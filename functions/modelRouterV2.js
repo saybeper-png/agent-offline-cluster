@@ -73,7 +73,7 @@ export function sanitizeDailyLimit(rawLimit) {
 }
 
 export function canAcquireLease(data, nowMs = Date.now(), leaseMs = LEASE_TIMEOUT_MS) {
-  if (!data || data.agentStatus === 'completed' || data.agentStatus === 'failed') return false;
+  if (!data || ['completed', 'failed', 'cancelled'].includes(data.agentStatus)) return false;
   if (data.agentStatus === 'processing') {
     const startedMs = data.processingStartedAt?.toMillis?.() ?? 0;
     if (nowMs - startedMs <= leaseMs) return false;
@@ -255,7 +255,7 @@ export function isRetryableModelError(err) {
   return status == null || status >= 500 || status === 429;
 }
 
-export async function generateWithCascadeFallback(ai, routeDecision, contents, systemInstruction = '') {
+export async function generateWithCascadeFallback(ai, routeDecision, contents, systemInstruction = '', maxOutputCap = Infinity) {
   const attemptedModels = [];
   let lastError = null;
 
@@ -266,7 +266,8 @@ export async function generateWithCascadeFallback(ai, routeDecision, contents, s
   for (const model of chainToTry) {
     attemptedModels.push(model);
     try {
-      const baseConfig = getModelGenerationConfig(model);
+      const modelConfig = getModelGenerationConfig(model);
+      const baseConfig = { ...modelConfig, maxOutputTokens: Math.min(modelConfig.maxOutputTokens, maxOutputCap) };
       const config = systemInstruction && systemInstruction.trim() ? { ...baseConfig, systemInstruction: systemInstruction.trim() } : baseConfig;
       const stream = await ai.models.generateContentStream({ model, config, contents });
       return {

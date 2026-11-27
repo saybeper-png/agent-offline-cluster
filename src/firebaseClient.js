@@ -49,6 +49,9 @@ export async function ensureAuthenticatedUser() {
         unsub();
         if (user) {
           resolve(user);
+        } else if (!import.meta.env?.DEV) {
+          // В продакшене анонимного входа нет: пользователь входит через Google
+          resolve(null);
         } else {
           try {
             const cred = await signInAnonymously(auth);
@@ -91,6 +94,7 @@ export async function signInWithGoogleAccount() {
 
 export async function signOutToAnonymous() {
   await signOut(auth);
+  if (!import.meta.env?.DEV) return null;
   const cred = await signInAnonymously(auth);
   return cred.user;
 }

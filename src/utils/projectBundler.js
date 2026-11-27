@@ -45,7 +45,7 @@ const ALLOWED_EXTENSIONS = new Set([
   'py', 'dart', 'swift', 'kt', 'kts', 'java', 'go', 'rs', 'c', 'cpp', 'h', 'hpp', 'cs', 'php', 'rb',
   'json', 'md', 'txt', 'csv', 'tsv', 'log', 'html', 'htm', 'css', 'scss', 'less', 'svg', 'xml',
   'sql', 'graphql', 'gql', 'prisma', 'proto',
-  'yml', 'yaml', 'toml', 'ini', 'conf', 'cfg', 'env', 'example',
+  'yml', 'yaml', 'toml', 'ini', 'conf', 'cfg', 'example',
   'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd',
   'rules', 'gitignore', 'dockerignore', 'dockerfile', 'makefile'
 ]);
@@ -62,6 +62,36 @@ const ALLOWED_EXACT_NAMES = new Set([
   'storage.rules'
 ]);
 
+const SAFE_ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
+
+const SECRET_NAME_PATTERNS = [
+  /^\.env(\..*)?$/, /\.env$/, /service[-_]?account.*\.json$/, /-firebase-adminsdk-.*\.json$/,
+  /^credentials.*\.json$/, /^client_secret.*\.json$/, /\.(pem|key|p12|pfx|keystore|jks)$/,
+  /^id_(rsa|dsa|ecdsa|ed25519)/, /^\.(npmrc|pypirc|netrc)$/, /\.secret(\.local)?$/,
+  /^mcp_servers\.json$/, /^\.google_oauth_token\.json$/
+];
+
+const SECRET_CONTENT_PATTERNS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /AIza[0-9A-Za-z_-]{35}/,
+  /gh[pousr]_[A-Za-z0-9]{36}/,
+  /github_pat_[A-Za-z0-9_]{40,}/,
+  /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{32,}/,
+  /AKIA[0-9A-Z]{16}/,
+  /xox[baprs]-[0-9A-Za-z-]{20,}/,
+  /"private_key_id"\s*:/
+];
+
+export function isSecretFileName(relPath) {
+  const name = String(relPath || '').replace(/\\/g, '/').split('/').pop().toLowerCase();
+  if (SAFE_ENV_TEMPLATES.has(name)) return false;
+  return SECRET_NAME_PATTERNS.some((re) => re.test(name));
+}
+
+export function containsSecret(text) {
+  return SECRET_CONTENT_PATTERNS.some((re) => re.test(String(text || '')));
+}
+
 export function shouldIncludePath(relPath) {
   const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
   if (!normalized || normalized.endsWith('/')) return false;
@@ -74,6 +104,7 @@ export function shouldIncludePath(relPath) {
   const fileName = parts[parts.length - 1];
   const lowerName = fileName.toLowerCase();
   if (IGNORED_FILES.has(lowerName)) return false;
+  if (isSecretFileName(lowerName)) return false;
   if (lowerName.endsWith('.min.js') || lowerName.endsWith('.min.css') || lowerName.endsWith('.map')) {
     return false;
   }
@@ -93,7 +124,7 @@ function isLikelyBinaryText(str) {
   return false;
 }
 
-function formatBundle(sourceName, entries, skippedCount, maxChars = MAX_BUNDLE_CHARS) {
+function formatBundle(sourceName, entries, skippedCount, secretFiles, maxChars = MAX_BUNDLE_CHARS) {
   entries.sort((a, b) => a.path.localeCompare(b.path));
 
   const included = [];
@@ -138,6 +169,7 @@ function formatBundle(sourceName, entries, skippedCount, maxChars = MAX_BUNDLE_C
   }
 
   return {
+    secretFiles,
     sourceName,
     bundleText: headerBase + treeBlock + bodyBlocks.join('') + footer,
     totalFound: entries.length,
@@ -157,9 +189,11 @@ export async function bundleFromFolderFileList(fileList, maxChars = MAX_BUNDLE_C
 
   const entries = [];
   let skippedCount = 0;
+  const secretFiles = [];
 
   for (const file of files) {
     const relPath = file.webkitRelativePath || file.name;
+    if (isSecretFileName(relPath)) secretFiles.push(relPath);
     if (!shouldIncludePath(relPath) || file.size > MAX_SINGLE_FILE_BYTES) {
       skippedCount += 1;
       continue;
@@ -167,6 +201,11 @@ export async function bundleFromFolderFileList(fileList, maxChars = MAX_BUNDLE_C
     try {
       const text = await file.text();
       if (isLikelyBinaryText(text)) {
+        skippedCount += 1;
+        continue;
+      }
+      if (containsSecret(text)) {
+        secretFiles.push(relPath);
         skippedCount += 1;
         continue;
       }
@@ -180,7 +219,7 @@ export async function bundleFromFolderFileList(fileList, maxChars = MAX_BUNDLE_C
     throw new Error('В выбранной папке не найдено поддерживаемых текстовых файлов или исходников.');
   }
 
-  return formatBundle(rootName, entries, skippedCount, maxChars);
+  return formatBundle(rootName, entries, skippedCount, secretFiles, maxChars);
 }
 
 export async function bundleFromZipFile(zipFile, maxChars = MAX_BUNDLE_CHARS) {
@@ -190,7 +229,10 @@ export async function bundleFromZipFile(zipFile, maxChars = MAX_BUNDLE_CHARS) {
   const entries = [];
   let skippedCount = 0;
 
+  const secretFiles = [];
+
   for (const [relPath, uint8Data] of Object.entries(unpacked)) {
+    if (isSecretFileName(relPath)) secretFiles.push(relPath);
     if (!shouldIncludePath(relPath) || uint8Data.byteLength > MAX_SINGLE_FILE_BYTES) {
       skippedCount += 1;
       continue;
@@ -198,6 +240,11 @@ export async function bundleFromZipFile(zipFile, maxChars = MAX_BUNDLE_CHARS) {
     try {
       const text = strFromU8(uint8Data);
       if (isLikelyBinaryText(text)) {
+        skippedCount += 1;
+        continue;
+      }
+      if (containsSecret(text)) {
+        secretFiles.push(relPath);
         skippedCount += 1;
         continue;
       }
@@ -211,5 +258,5 @@ export async function bundleFromZipFile(zipFile, maxChars = MAX_BUNDLE_CHARS) {
     throw new Error('В ZIP-архиве не найдено поддерживаемых текстовых файлов или исходников.');
   }
 
-  return formatBundle(zipFile.name, entries, skippedCount, maxChars);
+  return formatBundle(zipFile.name, entries, skippedCount, secretFiles, maxChars);
 }

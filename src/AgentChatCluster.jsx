@@ -1,10 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { doc, setDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from './firebaseClient.js';
 import ReactMarkdown from 'react-markdown';
 import { previewTaskExecution, resolvePreviewModel } from './utils/tokenEstimator.js';
 import { MODEL_META } from './ModelTelemetryDashboard.jsx';
-import { bundleFromFolderFileList, bundleFromZipFile } from './utils/projectBundler.js';
+import { bundleFromFolderFileList, bundleFromZipFile, isSecretFileName, containsSecret } from './utils/projectBundler.js';
 import { compressImageFileToInline } from './utils/imageCompressor.js';
 
 const DEFAULT_PROMPTS = [
@@ -35,6 +35,9 @@ function loadCustomPrompts() {
 function formatFriendlyError(rawReason) {
   if (!rawReason) return 'Неизвестный сбой генерации';
   const text = String(rawReason);
+  if (text.startsWith('daily_limit_exceeded')) {
+    return 'Запрос не помещается в остаток дневного лимита токенов. Увеличьте лимит, сократите запрос или подождите до завтра.';
+  }
   if (text.includes('429') || text.includes('RESOURCE_EXHAUSTED')) {
     const retryMatch = text.match(/retry in (\d+)/i) || text.match(/"retryDelay":\s*"(\d+)s"/i);
     return retryMatch
@@ -232,7 +235,9 @@ export function AgentChatCluster({
   onTogglePin,
   messages = [],
   dailyLimit = 100000,
-  todayUsedTokens = 0
+  todayUsedTokens = 0,
+  hasOlder = false,
+  onLoadOlder
 }) {
   const [preferredTier, setPreferredTier] = useState('auto');
   const [responseStyle, setResponseStyle] = useState('normal');
@@ -440,6 +445,10 @@ export function AgentChatCluster({
       (result.truncatedCount > 0 ? ', обрезано ' + result.truncatedCount : '') +
       ')';
 
+    if (result.secretFiles?.length) {
+      window.alert('Не отправлены файлы с секретами (' + result.secretFiles.length + '):\n' + result.secretFiles.slice(0, 10).join('\n'));
+    }
+
     const saveAsNote =
       onSaveAnswerToNotes &&
       window.confirm(
@@ -503,9 +512,18 @@ export function AgentChatCluster({
       e.target.value = '';
       return;
     }
+    if (isSecretFileName(file.name)) {
+      window.alert('Файл похож на секретный и не будет прикреплен: ' + file.name);
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const content = String(reader.result || '');
+      if (containsSecret(content)) {
+        window.alert('В файле найден ключ или токен, он не будет прикреплен: ' + file.name);
+        return;
+      }
       const fence = String.fromCharCode(96).repeat(3);
       const ext = (file.name.split('.').pop() || '').toLowerCase();
       const snippet = '\n\nФайл: ' + file.name + '\n' + fence + ext + '\n' + content + '\n' + fence + '\n';
@@ -556,6 +574,16 @@ export function AgentChatCluster({
       createdAt: Date.now()
     });
   };
+
+  // Компонент code должен быть одним и тем же между рендерами, иначе вывод Python сбрасывается
+  const fixErrorRef = useRef(handleFixPythonError);
+  fixErrorRef.current = handleFixPythonError;
+  const markdownComponents = useMemo(
+    () => ({
+      code: (p) => <CodeBlock {...p} onFixPythonError={(code, stderr) => fixErrorRef.current(code, stderr)} />
+    }),
+    []
+  );
 
   const handleCopy = async (id, text) => {
     try {
@@ -808,7 +836,7 @@ export function AgentChatCluster({
                   }}
                 >
                   ~{preview.promptTokens} вх. | ~{preview.estimatedWeightedTokens} взвеш.
-                  {preview.willExceedBudget ? ' (DIGEST_LITE)' : ''}
+                  {preview.willExceedBudget ? ' (может не поместиться в лимит)' : ''}
                 </span>
               )}
               {pinnedInChatCount > 0 && (
@@ -931,7 +959,7 @@ export function AgentChatCluster({
                     </div>
                     {msg.partialResponse ? (
                       <div className="md-body" style={{ fontSize: '14px', lineHeight: 1.6, opacity: 0.92 }}>
-                        <ReactMarkdown components={{ code: (p) => <CodeBlock {...p} onFixPythonError={handleFixPythonError} /> }}>
+                        <ReactMarkdown components={markdownComponents}>
                           {msg.partialResponse}
                         </ReactMarkdown>
                       </div>
@@ -1060,7 +1088,7 @@ export function AgentChatCluster({
 
                     {!isCollapsed && (
                       <div className="md-body" style={{ fontSize: '14px', lineHeight: 1.6, marginTop: '8px' }}>
-                        <ReactMarkdown components={{ code: (p) => <CodeBlock {...p} onFixPythonError={handleFixPythonError} /> }}>
+                        <ReactMarkdown components={markdownComponents}>
                           {msg.agentResponse}
                         </ReactMarkdown>
                       </div>
@@ -1070,6 +1098,12 @@ export function AgentChatCluster({
               </div>
             );
           })}
+
+          {hasOlder && onLoadOlder && (
+            <button type="button" className="btn-ghost" onClick={onLoadOlder}>
+              Загрузить более ранние сообщения
+            </button>
+          )}
         </div>
       </div>
     </div>

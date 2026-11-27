@@ -21,6 +21,9 @@
   "hosting": {
     "site": "agent-254e3",
     "public": "dist",
+    "headers": [
+      { "source": "/sw.js", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
+    ],
     "ignore": [
       "firebase.json",
       "**/.*",
