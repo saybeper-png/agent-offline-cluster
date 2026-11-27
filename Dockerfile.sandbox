@@ -1,0 +1,5 @@
+ARG PY_VERSION=3.13
+FROM python:${PY_VERSION}-slim
+COPY requirements.sandbox.txt /tmp/requirements.sandbox.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.sandbox.txt \
+    && rm -f /tmp/requirements.sandbox.txt
