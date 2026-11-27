@@ -5,6 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
+import { INTERNAL_NET_NAME, ensureSandboxProxy } from './sandboxProxyGateway.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -35,16 +36,49 @@ export function isPythonRunnerEnabled(env = process.env) {
   return env.PYTHON_RUNNER === 'docker';
 }
 
+export function isPythonNetSwitchAllowed(env = process.env) {
+  return String(env.PYTHON_ALLOW_NET_SWITCH || '').toLowerCase() === 'true';
+}
+
 // Код в контейнере никогда не выполняется от root: на Windows и при воркере от root берется nobody.
 export function sandboxUser(uid, gid) {
   if (Number.isInteger(uid) && uid > 0) return uid + ':' + (gid > 0 ? gid : NOBODY);
   return NOBODY + ':' + NOBODY;
 }
 
-export function buildDockerArgs({ name, workDir, image, uid, gid }) {
+export function buildDockerArgs({
+  name,
+  workDir,
+  image,
+  uid,
+  gid,
+  netMode = 'none',
+  networkName = INTERNAL_NET_NAME,
+  proxyUrl = ''
+}) {
+  let networkFlag = 'none';
+  if (netMode === 'allowlist') networkFlag = networkName;
+  else if (netMode === 'full') networkFlag = 'bridge';
+
+  const envArgs = [
+    '-e', 'PYTHONIOENCODING=utf-8',
+    '-e', 'MPLBACKEND=Agg',
+    '-e', 'MPLCONFIGDIR=/tmp'
+  ];
+
+  if (netMode === 'allowlist' && proxyUrl) {
+    envArgs.push(
+      '-e', 'HTTP_PROXY=' + proxyUrl,
+      '-e', 'HTTPS_PROXY=' + proxyUrl,
+      '-e', 'http_proxy=' + proxyUrl,
+      '-e', 'https_proxy=' + proxyUrl,
+      '-e', 'NO_PROXY=localhost,127.0.0.1'
+    );
+  }
+
   return [
     'run', '--rm', '--pull=never', '--name', name,
-    '--network', 'none',
+    '--network', networkFlag,
     '--memory', '256m', '--memory-swap', '256m',
     '--cpus', '1',
     '--pids-limit', '64',
@@ -56,7 +90,7 @@ export function buildDockerArgs({ name, workDir, image, uid, gid }) {
     '--read-only', '--tmpfs', '/tmp:rw,size=64m',
     '--user', sandboxUser(uid, gid),
     '-v', workDir + ':/work', '-w', '/work',
-    '-e', 'PYTHONIOENCODING=utf-8', '-e', 'MPLBACKEND=Agg', '-e', 'MPLCONFIGDIR=/tmp',
+    ...envArgs,
     image,
     'python', '-X', 'utf8', 'script.py'
   ];
@@ -101,7 +135,6 @@ export function exportArtifactsToProjects(workDir, env = process.env) {
       }
       if (!stat.isFile() || stat.size < MIN_EXPORT_BYTES || stat.size > MAX_FILE_BYTES) continue;
 
-      // Берём только безопасное имя файла (защита от path traversal и путей Windows внутри Linux)
       const base = path.basename(entry.replace(/\\/g, '/')).replace(/[<>:"/\\|?*]/g, '_');
       const ext = path.extname(base).toLowerCase();
       if (!base || !ALLOWED_EXPORT_EXTS.has(ext)) continue;
@@ -134,22 +167,43 @@ export function checkSandboxReady(env = process.env) {
   });
 }
 
-export async function runInSandbox(code, env = process.env) {
+export async function runInSandbox(code, env = process.env, netConfig = null) {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aoc_py_'));
   const name = 'aoc_py_' + crypto.randomUUID();
   const image = sandboxImage(env);
   const startMs = Date.now();
 
+  const requestedMode = netConfig?.mode || 'none';
+  const effectiveMode =
+    requestedMode !== 'none' && isPythonNetSwitchAllowed(env) ? requestedMode : 'none';
+
   try {
+    let networkName = INTERNAL_NET_NAME;
+    let proxyUrl = '';
+
+    if (effectiveMode === 'allowlist') {
+      const gw = await ensureSandboxProxy({
+        image,
+        allowedDomains: netConfig?.allowedDomains || []
+      });
+      networkName = gw.networkName;
+      proxyUrl = gw.proxyUrl;
+    }
+
     fs.writeFileSync(path.join(workDir, 'script.py'), code, 'utf8');
     if (process.getuid?.() === 0) {
-      // nobody должен читать скрипт и сохранять графики в рабочую папку
       fs.chmodSync(workDir, 0o777);
       fs.chmodSync(path.join(workDir, 'script.py'), 0o644);
     }
     const args = buildDockerArgs({
-      name, workDir, image,
-      uid: process.getuid?.(), gid: process.getgid?.()
+      name,
+      workDir,
+      image,
+      uid: process.getuid?.(),
+      gid: process.getgid?.(),
+      netMode: effectiveMode,
+      networkName,
+      proxyUrl
     });
 
     const result = await new Promise((resolve) => {
@@ -159,11 +213,9 @@ export async function runInSandbox(code, env = process.env) {
       let timedOut = false;
       const timer = setTimeout(async () => {
         timedOut = true;
-        // Останавливаем весь контейнер вместе с дочерними процессами
         await dockerQuiet(['kill', name]);
         child.kill('SIGKILL');
       }, TIMEOUT_MS);
-      // setEncoding не разрывает многобайтовые символы на границах фрагментов
       child.stdout.setEncoding('utf8');
       child.stderr.setEncoding('utf8');
       child.stdout.on('data', (c) => {
@@ -183,7 +235,6 @@ export async function runInSandbox(code, env = process.env) {
         else if (/No such image|Unable to find image/i.test(stderr)) {
           note = 'Образ ' + image + ' не найден. Выполните: docker pull ' + image;
         }
-        // Пометка добавляется после обрезки, чтобы не пропасть при длинном выводе
         if (note) stderr = stderr.slice(0, MAX_OUTPUT_CHARS - note.length - 1) + '\n' + note;
         resolve({ exitCode: timedOut ? 124 : (exitCode ?? 1), stdout, stderr });
       });
@@ -202,10 +253,10 @@ export async function runInSandbox(code, env = process.env) {
       stdout: finalStdout,
       stderr: result.stderr.slice(0, MAX_OUTPUT_CHARS),
       outputImages,
+      netMode: effectiveMode,
       durationMs: Date.now() - startMs
     };
   } finally {
-    // Страховка: docker kill мог сработать раньше, чем контейнер успел стартовать
     await dockerQuiet(['rm', '-f', name]);
     fs.rmSync(workDir, { recursive: true, force: true });
   }

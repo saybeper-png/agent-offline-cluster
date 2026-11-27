@@ -36,7 +36,7 @@ beforeAll(async () => {
       port
     }
   });
-});
+}, 30000);
 
 afterAll(async () => {
   if (testEnv) {
@@ -289,6 +289,30 @@ describe('Firestore Security Rules — Agent Offline Cluster v2.5.1', () => {
       // Роли и список доступа даже администратор меняет только через Admin SDK
       await assertFails(updateDoc(doc(boss, 'allowed_users', 'alice'), { role: 'admin' }));
     });
+
+    test('13. only an admin can change pythonNetMode and pythonAllowedDomains in team_config/main', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'allowed_users', 'boss'), { role: 'admin' });
+      });
+      const alice = testEnv.authenticatedContext('alice').firestore();
+      const boss = testEnv.authenticatedContext('boss').firestore();
+
+      await assertFails(
+        setDoc(doc(alice, 'team_config', 'main'), { pythonNetMode: 'full', pythonNetFullUntil: Date.now() + 60000 })
+      );
+      await assertSucceeds(
+        setDoc(doc(boss, 'team_config', 'main'), {
+          pythonNetMode: 'allowlist',
+          pythonAllowedDomains: ['www.cbr.ru', 'iss.moex.com'],
+          pythonNetFullUntil: 0
+        })
+      );
+      await assertFails(
+        setDoc(doc(boss, 'team_config', 'main'), { pythonNetMode: 'unlimited_hack' })
+      );
+    });
+
   });
 
   describe('Access allowlist', () => {

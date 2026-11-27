@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { MODELS, MODEL_COST_WEIGHTS } from '../shared/constants.js';
 
 export const MODEL_META = {
@@ -57,8 +57,45 @@ export function ModelTelemetryDashboard({
   isAdmin = false,
   teamLimit = 500000,
   teamUsedTokens = 0,
-  onChangeTeamLimit
+  onChangeTeamLimit,
+  pythonNetMode = 'none',
+  pythonAllowedDomains = [],
+  pythonNetFullUntil = 0,
+  onChangePythonNetConfig
 }) {
+  const [domainsModalOpen, setDomainsModalOpen] = useState(false);
+  const [domainsDraft, setDomainsDraft] = useState('');
+
+  const fullRemainingMin =
+    pythonNetMode === 'full' && pythonNetFullUntil > Date.now()
+      ? Math.max(1, Math.ceil((pythonNetFullUntil - Date.now()) / 60000))
+      : 0;
+
+  const handleNetModeChange = (nextMode) => {
+    if (!isAdmin || !onChangePythonNetConfig) return;
+    if (nextMode === 'full') {
+      const ok = window.confirm(
+        'Включить ПОЛНУЮ сеть для песочницы Python на 30 минут?\n' +
+          'Скрипты смогут обращаться к любым внешним сайтам. Через 30 минут режим автоматически вернётся в «Без сети».'
+      );
+      if (!ok) return;
+    }
+    onChangePythonNetConfig({ mode: nextMode });
+  };
+
+  const openDomainsEditor = () => {
+    setDomainsDraft((pythonAllowedDomains || []).join('\n'));
+    setDomainsModalOpen(true);
+  };
+
+  const saveDomainsEditor = () => {
+    const parsed = domainsDraft
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    onChangePythonNetConfig?.({ mode: 'allowlist', allowedDomains: parsed });
+    setDomainsModalOpen(false);
+  };
   const ratio = dailyLimit > 0 ? Math.min(100, Math.round((todayUsedTokens / dailyLimit) * 100)) : 0;
   const barColor = ratio >= 95 ? '#DC2626' : ratio >= 70 ? '#D97706' : '#10B981';
 
@@ -142,6 +179,41 @@ export function ModelTelemetryDashboard({
               teamLimit.toLocaleString('ru-RU')
             )}
           </span>
+
+
+          <label
+            style={{ fontSize: '12px', color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+            title={isAdmin ? 'Режим доступа в интернет для Docker-песочницы Python' : 'Режим сети Python задаёт администратор'}
+          >
+            Сеть Python:
+            <select
+              className="select-ctrl python-net-select"
+              aria-label="Режим доступа в интернет для песочницы Python"
+              value={pythonNetMode}
+              disabled={!isAdmin}
+              onChange={(e) => handleNetModeChange(e.target.value)}
+            >
+              <option value="none">🔒 Без сети (стандарт)</option>
+              <option value="allowlist">🛡 Белый список ({pythonAllowedDomains.length})</option>
+              <option value="full">🌐 Полная сеть (30 мин)</option>
+            </select>
+          </label>
+          {isAdmin && pythonNetMode === 'allowlist' && (
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-label="Настроить белый список доменов для Python"
+              title="Настроить белый список доменов"
+              onClick={openDomainsEditor}
+            >
+              ⚙ Домены
+            </button>
+          )}
+          {pythonNetMode === 'full' && fullRemainingMin > 0 && (
+            <span className="net-warn-badge" title="Режим полной сети автоматически отключится по таймеру">
+              ⚠ Полная сеть: ~{fullRemainingMin} мин
+            </span>
+          )}
 
           {failedCount > 0 && onClearFailed && (
             <button type="button" className="btn-ghost" onClick={onClearFailed}>
@@ -252,6 +324,34 @@ export function ModelTelemetryDashboard({
           Flash={MODEL_COST_WEIGHTS[MODELS.G3_FLASH]}x • Pro={MODEL_COST_WEIGHTS[MODELS.G3_PRO_RESEARCH]}x • Carbon={MODEL_COST_WEIGHTS[MODELS.G4_CARBON]}x
         </span>
       </div>
+    
+      {domainsModalOpen && (
+        <div className="net-modal-backdrop" role="dialog" aria-modal="true" aria-label="Белый список доменов Python">
+          <div className="net-modal-card">
+            <h3 style={{ margin: '0 0 8px', fontSize: '15px' }}>Белый список доменов песочницы (--internal)</h3>
+            <p style={{ margin: '0 0 10px', fontSize: '12px', color: 'var(--text-muted)' }}>
+              Укажите по одному домену в строке (до 30). Доступ разрешён только по портам 80/443; локальная сеть и приватные IP всегда заблокированы.
+            </p>
+            <textarea
+              className="net-modal-textarea"
+              rows={8}
+              aria-label="Список разрешённых доменов"
+              value={domainsDraft}
+              onChange={(e) => setDomainsDraft(e.target.value)}
+              placeholder={'www.cbr.ru\niss.moex.com\nquery1.finance.yahoo.com'}
+            />
+            <div className="net-modal-actions">
+              <button type="button" className="btn-ghost" onClick={() => setDomainsModalOpen(false)}>
+                Отмена
+              </button>
+              <button type="button" className="btn-primary" onClick={saveDomainsEditor}>
+                Сохранить список
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 }

@@ -1207,3 +1207,54 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .md-body table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
 .md-body th, .md-body td { border: 1px solid var(--border-strong); padding: 6px 10px; text-align: left; }
 .md-body th { background: var(--bg-subtle); font-weight: 600; }
+
+
+/* === v3.9.0 Python Sandbox Network Switcher === */
+.net-warn-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--offline-bg);
+  color: var(--offline-text);
+  font-size: 11px;
+  font-weight: 700;
+}
+.net-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.net-modal-card {
+  width: 100%;
+  max-width: 460px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 18px;
+  box-shadow: var(--shadow-card-hover);
+}
+.net-modal-textarea {
+  width: 100%;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.net-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}

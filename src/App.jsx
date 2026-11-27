@@ -154,7 +154,11 @@ export function App() {
     isAdmin,
     teamLimit,
     teamUsedTokens,
-    updateTeamLimit
+    updateTeamLimit,
+    pythonNetMode,
+    pythonAllowedDomains,
+    pythonNetFullUntil,
+    updatePythonNetConfig
   } = useOfflineCluster();
 
   const restoreInputRef = useRef(null);
@@ -614,6 +618,10 @@ export function App() {
             teamLimit={teamLimit}
             teamUsedTokens={teamUsedTokens}
             onChangeTeamLimit={updateTeamLimit}
+            pythonNetMode={pythonNetMode}
+            pythonAllowedDomains={pythonAllowedDomains}
+            pythonNetFullUntil={pythonNetFullUntil}
+            onChangePythonNetConfig={updatePythonNetConfig}
           />
           </>
         }

@@ -99,6 +99,56 @@ export function readTeamConfig(data = {}) {
     teamLimit: sanitizeTeamLimit(data?.dailyTokenLimit),
     memberDefaultLimit: Number.isFinite(data?.memberDefaultLimit)
       ? Math.min(MAX_DAILY_TOKEN_LIMIT, Math.max(MIN_DAILY_TOKEN_LIMIT, Math.round(data.memberDefaultLimit)))
-      : DEFAULT_DAILY_TOKEN_LIMIT
+      : DEFAULT_DAILY_TOKEN_LIMIT,
+    pythonNetMode: PYTHON_NET_MODES.includes(data?.pythonNetMode) ? data.pythonNetMode : 'none',
+    pythonAllowedDomains: Array.isArray(data?.pythonAllowedDomains) ? sanitizeDomainList(data.pythonAllowedDomains) : DEFAULT_PYTHON_ALLOWED_DOMAINS,
+    pythonNetFullUntil: Number.isFinite(data?.pythonNetFullUntil) ? Math.round(data.pythonNetFullUntil) : 0
   };
+}
+
+export const PYTHON_NET_MODES = ['none', 'allowlist', 'full'];
+export const PYTHON_FULL_NET_TTL_MS = 30 * 60 * 1000;
+export const DEFAULT_PYTHON_ALLOWED_DOMAINS = [
+  'www.cbr.ru',
+  'iss.moex.com',
+  'query1.finance.yahoo.com',
+  'query2.finance.yahoo.com',
+  'api.exchangerate-api.com'
+];
+
+export function sanitizeDomainList(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[\s,;]+/)
+      : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    let d = String(item || '').trim().toLowerCase();
+    d = d.replace(/^https?:\/\//, '').split('/')[0].split(':')[0].replace(/^\.+|\.+$/g, '');
+    if (!d || d.length > 253) continue;
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(d)) continue;
+    if (seen.has(d)) continue;
+    seen.add(d);
+    out.push(d);
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+
+export function resolveEffectivePythonNetConfig(teamConfig = {}, nowMs = Date.now()) {
+  const rawMode = PYTHON_NET_MODES.includes(teamConfig?.pythonNetMode) ? teamConfig.pythonNetMode : 'none';
+  const allowedDomains = Array.isArray(teamConfig?.pythonAllowedDomains) && teamConfig.pythonAllowedDomains.length > 0
+    ? sanitizeDomainList(teamConfig.pythonAllowedDomains)
+    : DEFAULT_PYTHON_ALLOWED_DOMAINS;
+  const fullUntil = Number.isFinite(teamConfig?.pythonNetFullUntil) ? teamConfig.pythonNetFullUntil : 0;
+
+  if (rawMode === 'full') {
+    if (fullUntil > nowMs) {
+      return { mode: 'full', allowedDomains, fullUntil, expired: false };
+    }
+    return { mode: 'none', allowedDomains, fullUntil: 0, expired: true };
+  }
+  return { mode: rawMode, allowedDomains, fullUntil: 0, expired: false };
 }

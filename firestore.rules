@@ -102,10 +102,19 @@ service cloud.firestore {
     match /team_config/{docId} {
       allow read: if isAllowed();
       allow create, update: if isAdmin() && docId == 'main'
-        && request.resource.data.keys().hasOnly(['dailyTokenLimit', 'memberDefaultLimit', 'timeZone'])
+        && request.resource.data.keys().hasOnly([
+          'dailyTokenLimit', 'memberDefaultLimit', 'timeZone',
+          'pythonNetMode', 'pythonAllowedDomains', 'pythonNetFullUntil'
+        ])
         && (!('dailyTokenLimit' in request.resource.data) || isLimit(request.resource.data.dailyTokenLimit, 10000000))
         && (!('memberDefaultLimit' in request.resource.data) || isLimit(request.resource.data.memberDefaultLimit, 250000))
-        && (!('timeZone' in request.resource.data) || request.resource.data.timeZone is string);
+        && (!('timeZone' in request.resource.data) || request.resource.data.timeZone is string)
+        && (!('pythonNetMode' in request.resource.data) || request.resource.data.pythonNetMode in ['none', 'allowlist', 'full'])
+        && (!('pythonAllowedDomains' in request.resource.data) || (
+          request.resource.data.pythonAllowedDomains is list
+          && request.resource.data.pythonAllowedDomains.size() <= 30
+        ))
+        && (!('pythonNetFullUntil' in request.resource.data) || request.resource.data.pythonNetFullUntil is int);
       allow delete: if false;
     }
 

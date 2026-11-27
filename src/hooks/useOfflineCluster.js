@@ -29,7 +29,10 @@ import {
   mergeServerAndOfflineMessages,
   getLocalDateString,
   readTeamConfig,
-  sanitizeTeamLimit
+  sanitizeTeamLimit,
+  sanitizeDomainList,
+  resolveEffectivePythonNetConfig,
+  PYTHON_FULL_NET_TTL_MS
 } from '../../functions/modelRouterV2.js';
 
 const HISTORY_PAGE_SIZE = 50;
@@ -355,6 +358,25 @@ export function useOfflineCluster() {
     [isAdmin]
   );
 
+  const effectivePythonNet = resolveEffectivePythonNetConfig(team, clockTick);
+
+  const updatePythonNetConfig = useCallback(
+    async ({ mode, allowedDomains }) => {
+      if (!isAdmin) return;
+      const patch = {};
+      if (mode && ['none', 'allowlist', 'full'].includes(mode)) {
+        patch.pythonNetMode = mode;
+        patch.pythonNetFullUntil = mode === 'full' ? Date.now() + PYTHON_FULL_NET_TTL_MS : 0;
+      }
+      if (allowedDomains !== undefined) {
+        patch.pythonAllowedDomains = sanitizeDomainList(allowedDomains);
+      }
+      if (Object.keys(patch).length === 0) return;
+      await setDoc(doc(db, 'team_config', 'main'), patch, { merge: true }).catch(() => {});
+    },
+    [isAdmin]
+  );
+
   return {
     user,
     authReady,
@@ -375,6 +397,10 @@ export function useOfflineCluster() {
     isAdmin,
     teamLimit: team.teamLimit,
     teamUsedTokens,
-    updateTeamLimit
+    updateTeamLimit,
+    pythonNetMode: effectivePythonNet.mode,
+    pythonAllowedDomains: effectivePythonNet.allowedDomains,
+    pythonNetFullUntil: effectivePythonNet.fullUntil,
+    updatePythonNetConfig
   };
 }
