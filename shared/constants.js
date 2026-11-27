@@ -39,6 +39,8 @@ export const DEFAULT_TIMEZONE = 'Europe/Moscow';
 export const DEFAULT_DAILY_TOKEN_LIMIT = 100000;
 export const MIN_DAILY_TOKEN_LIMIT = 5000;
 export const MAX_DAILY_TOKEN_LIMIT = 250000;
+export const DEFAULT_TEAM_DAILY_LIMIT = 500000;
+export const MAX_TEAM_DAILY_LIMIT = 10000000;
 export const LEASE_TIMEOUT_MS = 550000;
 export const CONTEXT_HISTORY_LIMIT = 6;
 
@@ -78,3 +80,25 @@ export function mergeServerAndOfflineMessages(serverDocs = [], offlineQueued = [
   return Array.from(byId.values()).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 }
 
+export function sanitizeTeamLimit(value) {
+  if (!Number.isFinite(value)) return DEFAULT_TEAM_DAILY_LIMIT;
+  return Math.min(MAX_TEAM_DAILY_LIMIT, Math.max(MIN_DAILY_TOKEN_LIMIT, Math.round(value)));
+}
+
+// Настройки команды (team_config/main). Сутки для всех лимитов считаются в часовом поясе команды.
+export function readTeamConfig(data = {}) {
+  let timeZone = DEFAULT_TIMEZONE;
+  try {
+    if (data?.timeZone) {
+      new Intl.DateTimeFormat('en-US', { timeZone: data.timeZone });
+      timeZone = data.timeZone;
+    }
+  } catch (_e) {}
+  return {
+    timeZone,
+    teamLimit: sanitizeTeamLimit(data?.dailyTokenLimit),
+    memberDefaultLimit: Number.isFinite(data?.memberDefaultLimit)
+      ? Math.min(MAX_DAILY_TOKEN_LIMIT, Math.max(MIN_DAILY_TOKEN_LIMIT, Math.round(data.memberDefaultLimit)))
+      : DEFAULT_DAILY_TOKEN_LIMIT
+  };
+}

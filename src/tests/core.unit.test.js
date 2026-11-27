@@ -1,7 +1,11 @@
 import { describe, test, expect } from 'vitest';
 import { buildDockerArgs, sandboxUser } from '../../scripts/pythonRunner.js';
 import { createPythonQueue, fitResult } from '../../scripts/pythonQueue.js';
-import { parseAllowArgs, analyzeAccess } from '../../scripts/accessReport.js';
+import { parseAllowArgs, parseLimitArgs, analyzeAccess } from '../../scripts/accessReport.js';
+import { reserveBudget, settleInTransaction, teamRefs } from '../../functions/budget.js';
+import { readTeamConfig, getLocalDateString } from '../../functions/modelRouterV2.js';
+import { evaluateWorker, decideAlert } from '../../scripts/workerAlert.js';
+import { exportDatabase, importDocuments, neutralize, checkRestore } from '../../scripts/backupCore.js';
 import { planReservation, MIN_OUTPUT_TOKENS } from '../../functions/budget.js';
 import { MODELS } from '../../functions/modelRouterV2.js';
 import { shouldIncludePath, containsSecret } from '../utils/projectBundler.js';
@@ -149,5 +153,153 @@ describe('access control', () => {
     expect(clean.warnings.length).toBe(1);
     expect(analyzeAccess({ users, allowed: ['anon', 'ghost'], anonymousEnabled: true }).problems.length).toBe(3);
     expect(analyzeAccess({ users, allowed: [], anonymousEnabled: null }).problems.length).toBe(1);
+  });
+});
+
+// Замена Firestore с последовательными транзакциями
+function fakeStore(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  const ref = (path) => ({
+    path,
+    get: async () => ({ exists: data.has(path), data: () => data.get(path) && { ...data.get(path) } }),
+    listCollections: async () => children(path)
+  });
+  const children = (prefix) => {
+    const depth = prefix ? prefix.split('/').length + 1 : 1;
+    const names = new Set(
+      [...data.keys()].filter((k) => !prefix || k.startsWith(prefix + '/'))
+        .filter((k) => k.split('/').length > depth).map((k) => k.split('/').slice(0, depth).join('/'))
+    );
+    return [...names].map(collectionRef);
+  };
+  const collectionRef = (path) => ({
+    doc: (id) => ref(path + '/' + id),
+    listDocuments: async () => {
+      const len = path.split('/').length + 1;
+      return [...new Set([...data.keys()].filter((k) => k.startsWith(path + '/'))
+        .map((k) => k.split('/').slice(0, len).join('/')))].map(ref);
+    }
+  });
+  const apply = (r, value, options) => data.set(r.path, options?.merge ? { ...data.get(r.path), ...value } : value);
+  let queue = Promise.resolve();
+  return {
+    data,
+    doc: ref,
+    collection: collectionRef,
+    listCollections: async () => children(''),
+    batch: () => {
+      const ops = [];
+      return { set: (r, v) => ops.push(() => apply(r, v)), commit: async () => ops.forEach((op) => op()) };
+    },
+    runTransaction: (fn) => {
+      const run = queue.then(() => fn({ get: (r) => r.get(), set: apply }));
+      queue = run.catch(() => {});
+      return run;
+    }
+  };
+}
+
+describe('team limits', () => {
+  const today = getLocalDateString('Europe/Moscow');
+  const reserve = (db, uid) =>
+    reserveBudget({ db, convRef: db.collection('agent_conversations').doc(uid), inputTokens: 100, model: 'gemini-3.8-flash' });
+
+  test('team limit holds under parallel reservations of different members', async () => {
+    const db = fakeStore({
+      'team_config/main': { dailyTokenLimit: 20000 },
+      'agent_conversations/a': { dailyTokenLimit: 250000 },
+      'agent_conversations/b': { dailyTokenLimit: 250000 }
+    });
+    const results = await Promise.all(['a', 'b', 'a', 'b', 'a', 'b'].map((uid) => reserve(db, uid)));
+    expect(db.data.get('team_usage/main').used <= 20000).toBe(true);
+    expect(results.some((r) => r.exceeded === 'team_limit_exceeded')).toBe(true);
+  });
+
+  test('personal limit is reported separately and member default applies', async () => {
+    const db = fakeStore({
+      'team_config/main': { memberDefaultLimit: 5000 },
+      'agent_conversations/a': { dailyTokenDate: today, dailyTokensUsed: 5000 }
+    });
+    expect((await reserve(db, 'a')).exceeded).toBe('daily_limit_exceeded');
+    expect((await reserve(db, 'new')).maxOutputTokens <= 5000).toBe(true);
+  });
+
+  test('settlement corrects both counters', async () => {
+    const db = fakeStore();
+    const reservation = await reserve(db, 'a');
+    const convRef = db.collection('agent_conversations').doc('a');
+    const usageRef = teamRefs(db).usage;
+    await db.runTransaction(async (tx) => {
+      const convData = (await tx.get(convRef)).data();
+      const usageData = (await tx.get(usageRef)).data();
+      settleInTransaction(tx, { convRef, convData, usageRef, usageData }, reservation, 700);
+    });
+    expect(db.data.get('agent_conversations/a').dailyTokensUsed).toBe(700);
+    expect(db.data.get('team_usage/main').used).toBe(700);
+  });
+
+  test('config is sanitized', () => {
+    const c = readTeamConfig({ dailyTokenLimit: 1, memberDefaultLimit: 9e9, timeZone: 'Нет/Такого' });
+    expect(c.teamLimit).toBe(5000);
+    expect(c.memberDefaultLimit).toBe(250000);
+    expect(c.timeZone).toBe('Europe/Moscow');
+  });
+
+  test('role and limit commands', () => {
+    expect(parseAllowArgs(['--admin', 'a@b.com'])).toEqual({ action: 'add', target: 'a@b.com', role: 'admin' });
+    expect(parseLimitArgs(['--team', '1000000'])).toEqual({ scope: 'team', value: 1000000 });
+    expect(parseLimitArgs(['a@b.com', '50000'])).toEqual({ scope: 'user', target: 'a@b.com', value: 50000 });
+    expect(parseLimitArgs(['--timezone', 'America/New_York'])).toEqual({ scope: 'timezone', value: 'America/New_York' });
+    expect(parseLimitArgs(['--timezone', 'Mars/Base'])).toBe(null);
+    for (const bad of [['u', '1'], ['u', '999999'], ['--team'], ['--x', '6000'], ['u', 'abc']]) {
+      expect(parseLimitArgs(bad)).toBe(null);
+    }
+    const users = [{ uid: 'me', providerData: [{}] }];
+    expect(analyzeAccess({ users, allowed: ['me'], admins: [], anonymousEnabled: false }).problems.length).toBe(1);
+  });
+});
+
+describe('operations', () => {
+  test('worker alerts only on change and repeats later', () => {
+    const now = 1e9;
+    const down = evaluateWorker({ online: true, lastSeenMs: now - 600000 }, now);
+    const up = evaluateWorker({ online: true, lastSeenMs: now - 1000 }, now);
+    expect(down.ok).toBe(false);
+    expect(up.ok).toBe(true);
+    expect(decideAlert(null, down, now) !== null).toBe(true);
+    expect(decideAlert({ ok: false, alertedAt: now - 60000 }, down, now)).toBe(null);
+    expect(decideAlert({ ok: false, alertedAt: now - 7 * 3600000 }, down, now) !== null).toBe(true);
+    expect(decideAlert({ ok: false, alertedAt: now }, up, now) !== null).toBe(true);
+    expect(decideAlert({ ok: true }, up, now)).toBe(null);
+  });
+
+  test('backup round trip keeps subcollections and timestamps, stops unfinished tasks', async () => {
+    class Stamp {
+      constructor(seconds, nanoseconds) { Object.assign(this, { seconds, nanoseconds }); }
+      toDate() { return new Date(this.seconds * 1000); }
+    }
+    const source = fakeStore({
+      'agent_history/t': { agentStatus: 'pending', completedAt: new Stamp(5, 6) },
+      'agent_workspaces/u/notebooks/n': { title: 'x' }
+    });
+    const documents = JSON.parse(JSON.stringify(await exportDatabase(source)));
+    expect(documents.length).toBe(2);
+    const target = fakeStore();
+    expect(await importDocuments(target, documents, Stamp)).toBe(2);
+    expect(target.data.get('agent_workspaces/u/notebooks/n').title).toBe('x');
+    expect(target.data.get('agent_history/t').agentStatus).toBe('cancelled');
+    expect(target.data.get('agent_history/t').completedAt instanceof Stamp).toBe(true);
+    expect(neutralize('agent_python_runs/r', { status: 'running' }).status).toBe('failed');
+  });
+
+  test('restore refuses wrong or non-empty project', () => {
+    const backup = { projectId: 'prod', documents: [] };
+    const check = (args, projectId, targetEmpty = true) => checkRestore({ args, backup, projectId, targetEmpty });
+    expect(check(['f', '--project', 'test'], 'test').apply).toBe(false);
+    expect(check(['f', '--project', 'test', '--yes'], 'test').apply).toBe(true);
+    expect(Boolean(check(['f', '--project', 'test'], 'prod').error)).toBe(true);
+    expect(Boolean(check(['f', '--project', 'prod', '--yes'], 'prod').error)).toBe(true);
+    expect(Boolean(check(['f', '--project', 'test', '--yes'], 'test', false).error)).toBe(true);
+    expect(Boolean(check(['f', '--yes'], 'test').error)).toBe(true);
   });
 });

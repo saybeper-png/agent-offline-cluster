@@ -5,7 +5,7 @@
 1. Остановить все воркеры: закрыть `npm run worker`, выполнить `pm2 delete agent-offline-worker`.
 2. Задеплоить новые правила: `firebase deploy --only firestore:rules --project <ID>`.
 3. Firebase Console → Authentication → Sign-in method: отключить **Anonymous**, включить **Google**.
-4. Один раз войти в приложение через Google, затем выполнить `npm run allow-user -- <email или UID>`.
+4. Один раз войти в приложение через Google, затем выполнить `npm run allow-user -- --admin <email или UID>`.
    Приложение показывает UID после входа, если доступа еще нет.
    Список: `npm run allow-user -- --list`. Отзыв: `npm run allow-user -- --remove <email или UID>`.
    Проверка результата: `npm run check:access` (только чтение).

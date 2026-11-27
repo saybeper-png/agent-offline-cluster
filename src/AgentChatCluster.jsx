@@ -36,8 +36,11 @@ function loadCustomPrompts() {
 function formatFriendlyError(rawReason) {
   if (!rawReason) return 'Неизвестный сбой генерации';
   const text = String(rawReason);
+  if (text.startsWith('team_limit_exceeded')) {
+    return 'Запрос не помещается в остаток общего дневного лимита команды. Обратитесь к администратору или подождите до завтра.';
+  }
   if (text.startsWith('daily_limit_exceeded')) {
-    return 'Запрос не помещается в остаток дневного лимита токенов. Увеличьте лимит, сократите запрос или подождите до завтра.';
+    return 'Запрос не помещается в остаток дневного лимита токенов. Сократите запрос, подождите до завтра или попросите администратора увеличить лимит.';
   }
   if (text.includes('429') || text.includes('RESOURCE_EXHAUSTED')) {
     const retryMatch = text.match(/retry in (\d+)/i) || text.match(/"retryDelay":\s*"(\d+)s"/i);

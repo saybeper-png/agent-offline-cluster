@@ -11,11 +11,7 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
-  connectFirestoreEmulator,
-  doc,
-  getDoc,
-  setDoc,
-  serverTimestamp
+  connectFirestoreEmulator
 } from 'firebase/firestore';
 
 const firebaseConfig = {
@@ -99,23 +95,3 @@ export async function signOutToAnonymous() {
   return cred.user;
 }
 
-export async function syncBrowserTimeZone() {
-  try {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return null;
-    const convRef = doc(db, 'agent_conversations', uid);
-    const snap = await getDoc(convRef);
-    if (snap.exists() && snap.data()?.timeZone) {
-      return { ok: true, timeZone: snap.data().timeZone, updated: false };
-    }
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Moscow';
-    await setDoc(convRef, {
-      timeZone: tz,
-      dailyTokenLimit: 100000,
-      createdAt: serverTimestamp()
-    });
-    return { ok: true, timeZone: tz, updated: true };
-  } catch (_err) {
-    return null;
-  }
-}

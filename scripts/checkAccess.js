@@ -41,6 +41,7 @@ const [users, allowedSnap, anonymousEnabled] = await Promise.all([
 const { problems, warnings } = analyzeAccess({
   users,
   allowed: allowedSnap.docs.map((d) => d.id),
+  admins: allowedSnap.docs.filter((d) => d.data().role === 'admin').map((d) => d.id),
   anonymousEnabled
 });
 

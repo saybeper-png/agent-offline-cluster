@@ -3,17 +3,16 @@
 import {
   routeToGeminiModel,
   generateWithCascadeFallback,
-  sanitizeDailyLimit,
+  readTeamConfig,
   canAcquireLease,
   buildSlidingWindowContents,
   isRetryableModelError,
   estimateTextTokens,
   evaluateBudgetStatus,
-  DEFAULT_TIMEZONE,
   CONTEXT_HISTORY_LIMIT,
   MODEL_COST_WEIGHTS
 } from './modelRouterV2.js';
-import { estimateInputTokens, reserveBudget, settleInTransaction } from './budget.js';
+import { estimateInputTokens, reserveBudget, settleInTransaction, teamRefs } from './budget.js';
 
 const STREAM_FLUSH_INTERVAL_MS = 1200;
 const HISTORY_SCAN_LIMIT = 60;
@@ -73,9 +72,11 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
     db.runTransaction(async (tx) => {
       const snap = await tx.get(docRef);
       const conv = reservation ? (await tx.get(convRef)).data() : null;
+      const usageRef = teamRefs(db).usage;
+      const teamUsage = reservation ? (await tx.get(usageRef)).data() : null;
       const data = snap.exists ? snap.data() : null;
       // Расчет по резерву выполняется всегда, даже если задачу уже перехватили или удалили
-      settleInTransaction(tx, convRef, conv, reservation, actualWeighted);
+      settleInTransaction(tx, { convRef, convData: conv, usageRef, usageData: teamUsage }, reservation, actualWeighted);
       if (!data || data.leaseId !== leaseId) return;
       if (data.agentStatus === 'cancelled') {
         const text = accumulated.trim();
@@ -106,11 +107,10 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
 
     convRef = db.collection('agent_conversations').doc(task.userId);
     const convData = (await convRef.get()).data() || {};
-    const timeZone = convData.timeZone || DEFAULT_TIMEZONE;
-    const limit = sanitizeDailyLimit(
-      Number.isFinite(convData.dailyTokenLimit) ? convData.dailyTokenLimit : task.dailyTokenLimit
-    );
-    const route = routeToGeminiModel(task, evaluateBudgetStatus({ ...convData, dailyTokenLimit: limit }, timeZone));
+    // Лимиты задает только администратор; значения из задачи клиента не учитываются
+    const config = readTeamConfig((await teamRefs(db).config.get()).data());
+    const limit = Number.isFinite(convData.dailyTokenLimit) ? convData.dailyTokenLimit : config.memberDefaultLimit;
+    const route = routeToGeminiModel(task, evaluateBudgetStatus({ ...convData, dailyTokenLimit: limit }, config.timeZone));
 
     let history = [];
     try {
@@ -123,12 +123,13 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
     inputTokens = estimateInputTokens(contents, systemInstruction);
 
     const ai = getAI();
-    reservation = await reserveBudget({ db, convRef, timeZone, limit, inputTokens, model: route.model });
-    if (!reservation) {
-      const err = new Error('daily_limit_exceeded');
+    const reserved = await reserveBudget({ db, convRef, inputTokens, model: route.model });
+    if (reserved.exceeded) {
+      const err = new Error(reserved.exceeded);
       err.retryable = true;
       throw err;
     }
+    reservation = reserved;
 
     const generation = await generateWithCascadeFallback(
       ai, route, contents, systemInstruction, reservation.maxOutputTokens

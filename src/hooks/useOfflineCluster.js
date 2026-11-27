@@ -13,7 +13,7 @@ import {
   serverTimestamp
 } from 'firebase/firestore';
 import { onIdTokenChanged } from 'firebase/auth';
-import { auth, db, ensureAuthenticatedUser, syncBrowserTimeZone } from '../firebaseClient.js';
+import { auth, db, ensureAuthenticatedUser } from '../firebaseClient.js';
 import {
   saveToOfflineQueue,
   removeFromOfflineQueue,
@@ -28,7 +28,8 @@ import {
   sanitizeDailyLimit,
   mergeServerAndOfflineMessages,
   getLocalDateString,
-  DEFAULT_TIMEZONE
+  readTeamConfig,
+  sanitizeTeamLimit
 } from '../../functions/modelRouterV2.js';
 
 const HISTORY_PAGE_SIZE = 50;
@@ -49,8 +50,11 @@ function toUserState(u) {
 export function useOfflineCluster() {
   const [user, setUser] = useState(null);
   const [messages, setMessages] = useState([]);
-  const [dailyLimit, setDailyLimit] = useState(DEFAULT_DAILY_TOKEN_LIMIT);
-  const [usage, setUsage] = useState({ date: '', used: 0, timeZone: DEFAULT_TIMEZONE });
+  const [personalLimit, setPersonalLimit] = useState(null);
+  const [usage, setUsage] = useState({ date: '', used: 0 });
+  const [team, setTeam] = useState(() => readTeamConfig());
+  const [teamUsage, setTeamUsage] = useState({ date: '', used: 0 });
+  const [role, setRole] = useState('member');
   const [authReady, setAuthReady] = useState(false);
   // null — еще неизвестно, true/false — есть ли UID в allowed_users
   const [accessGranted, setAccessGranted] = useState(null);
@@ -179,6 +183,9 @@ export function useOfflineCluster() {
     setAccessGranted(null);
     setPageLimit(HISTORY_PAGE_SIZE);
     setHasOlder(false);
+    setRole('member');
+    setPersonalLimit(null);
+    setUsage({ date: '', used: 0 });
     if (!user?.uid) return undefined;
     return onSnapshot(
       doc(db, 'allowed_users', user.uid),
@@ -186,6 +193,7 @@ export function useOfflineCluster() {
         // Пустой ответ из кэша без сети не означает отказ
         if (!snap.exists() && snap.metadata.fromCache) return;
         setAccessGranted(snap.exists());
+        setRole(snap.data()?.role === 'admin' ? 'admin' : 'member');
       },
       () => setAccessGranted(false)
     );
@@ -193,15 +201,18 @@ export function useOfflineCluster() {
 
   useEffect(() => {
     if (!user?.uid || !accessGranted) return undefined;
-    syncBrowserTimeZone();
     const unsubConv = onSnapshot(doc(db, 'agent_conversations', user.uid), (snap) => {
       const data = snap.data() || {};
-      if (Number.isFinite(data.dailyTokenLimit)) setDailyLimit(sanitizeDailyLimit(data.dailyTokenLimit));
+      setPersonalLimit(Number.isFinite(data.dailyTokenLimit) ? sanitizeDailyLimit(data.dailyTokenLimit) : null);
       setUsage({
         date: data.dailyTokenDate || '',
-        used: Number.isFinite(data.dailyTokensUsed) ? data.dailyTokensUsed : 0,
-        timeZone: data.timeZone || DEFAULT_TIMEZONE
+        used: Number.isFinite(data.dailyTokensUsed) ? data.dailyTokensUsed : 0
       });
+    }, () => {});
+    const unsubTeam = onSnapshot(doc(db, 'team_config', 'main'), (snap) => setTeam(readTeamConfig(snap.data())), () => {});
+    const unsubTeamUsage = onSnapshot(doc(db, 'team_usage', 'main'), (snap) => {
+      const data = snap.data() || {};
+      setTeamUsage({ date: data.date || '', used: Number.isFinite(data.used) ? data.used : 0 });
     }, () => {});
     const unsubWorker = onSnapshot(doc(db, 'system_status', 'worker'), (snap) => {
       const d = snap.data();
@@ -211,6 +222,8 @@ export function useOfflineCluster() {
     }, () => {});
     return () => {
       unsubConv();
+      unsubTeam();
+      unsubTeamUsage();
       unsubWorker();
     };
   }, [user?.uid, accessGranted]);
@@ -237,7 +250,11 @@ export function useOfflineCluster() {
 
   const loadOlder = useCallback(() => setPageLimit((n) => n + HISTORY_PAGE_SIZE), []);
 
-  const todayUsedTokens = usage.date === getLocalDateString(usage.timeZone) ? usage.used : 0;
+  const today = getLocalDateString(team.timeZone);
+  const todayUsedTokens = usage.date === today ? usage.used : 0;
+  const teamUsedTokens = teamUsage.date === today ? teamUsage.used : 0;
+  const dailyLimit = personalLimit ?? team.memberDefaultLimit;
+  const isAdmin = role === 'admin';
 
   const enqueueMultimodal = useCallback(
     async (task) => {
@@ -314,22 +331,28 @@ export function useOfflineCluster() {
     [user?.uid]
   );
 
+  // Менять лимиты может только администратор (это же проверяют правила Firestore)
   const updateDailyLimit = useCallback(
     async (newLimit) => {
+      if (!user?.uid || !isAdmin) return;
       const cleanLimit = sanitizeDailyLimit(newLimit);
-      setDailyLimit(cleanLimit);
-      if (!user?.uid) return;
       const convRef = doc(db, 'agent_conversations', user.uid);
       try {
         await updateDoc(convRef, { dailyTokenLimit: cleanLimit });
       } catch (_e) {
-        await setDoc(convRef, {
-          dailyTokenLimit: cleanLimit,
-          createdAt: serverTimestamp()
-        });
+        await setDoc(convRef, { dailyTokenLimit: cleanLimit, createdAt: serverTimestamp() }).catch(() => {});
       }
     },
-    [user?.uid]
+    [isAdmin, user?.uid]
+  );
+
+  const updateTeamLimit = useCallback(
+    async (newLimit) => {
+      if (!isAdmin) return;
+      await setDoc(doc(db, 'team_config', 'main'), { dailyTokenLimit: sanitizeTeamLimit(newLimit) }, { merge: true })
+        .catch(() => {});
+    },
+    [isAdmin]
   );
 
   return {
@@ -348,6 +371,10 @@ export function useOfflineCluster() {
     cancelProcessingTask,
     workerOnline,
     deleteTask,
-    updateDailyLimit
+    updateDailyLimit,
+    isAdmin,
+    teamLimit: team.teamLimit,
+    teamUsedTokens,
+    updateTeamLimit
   };
 }

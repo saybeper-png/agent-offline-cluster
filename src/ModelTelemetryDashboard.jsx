@@ -19,6 +19,9 @@ const ACCENT_OPTIONS = [
   { id: 'rose', color: '#E11D48', label: 'Розовый' }
 ];
 
+// Значение, заданное через командную строку, тоже должно отображаться в списке
+const limitOptions = (preset, current) => [...new Set([...preset, current])].sort((a, b) => a - b);
+
 export function ModelTelemetryDashboard({
   dailyLimit = 100000,
   todayUsedTokens = 0,
@@ -50,7 +53,11 @@ export function ModelTelemetryDashboard({
   onGoogleSignIn,
   onSignOut,
   onClearFailed,
-  onChangeDailyLimit
+  onChangeDailyLimit,
+  isAdmin = false,
+  teamLimit = 500000,
+  teamUsedTokens = 0,
+  onChangeTeamLimit
 }) {
   const ratio = dailyLimit > 0 ? Math.min(100, Math.round((todayUsedTokens / dailyLimit) * 100)) : 0;
   const barColor = ratio >= 95 ? '#DC2626' : ratio >= 70 ? '#D97706' : '#10B981';
@@ -98,22 +105,42 @@ export function ModelTelemetryDashboard({
         </div>
 
         <div className="dash-group">
-          <label style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+          <label
+            style={{ fontSize: '12px', color: 'var(--text-secondary)' }}
+            title={isAdmin ? 'Ваш дневной лимит' : 'Лимит задает администратор'}
+          >
             Лимит:{' '}
             <select
-              className="select-ctrl"
+              className="select-ctrl daily-limit-select"
               value={dailyLimit}
+              disabled={!isAdmin}
               onChange={(e) => onChangeDailyLimit?.(Number(e.target.value))}
             >
-              <option value={25000}>25 000</option>
-              <option value={50000}>50 000</option>
-              <option value={100000}>100 000</option>
-              <option value={250000}>250 000</option>
+              {limitOptions([25000, 50000, 100000, 250000], dailyLimit).map((v) => (
+                <option key={v} value={v}>{v.toLocaleString('ru-RU')}</option>
+              ))}
             </select>
           </label>
           <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
             <strong>{todayUsedTokens.toLocaleString('ru-RU')}</strong> /{' '}
             {dailyLimit.toLocaleString('ru-RU')} ({ratio}%)
+          </span>
+          <span className="team-usage" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+            Команда: <strong>{teamUsedTokens.toLocaleString('ru-RU')}</strong> /{' '}
+            {isAdmin ? (
+              <select
+                className="select-ctrl team-limit-select"
+                title="Общий дневной лимит команды"
+                value={teamLimit}
+                onChange={(e) => onChangeTeamLimit?.(Number(e.target.value))}
+              >
+                {limitOptions([250000, 500000, 1000000, 2500000], teamLimit).map((v) => (
+                  <option key={v} value={v}>{v.toLocaleString('ru-RU')}</option>
+                ))}
+              </select>
+            ) : (
+              teamLimit.toLocaleString('ru-RU')
+            )}
           </span>
 
           {failedCount > 0 && onClearFailed && (

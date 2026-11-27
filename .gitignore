@@ -42,3 +42,4 @@ functions/.secret.local
 *.ps1
 
 Projects/
+backups/

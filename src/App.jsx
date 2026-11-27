@@ -150,7 +150,11 @@ export function App() {
     cancelProcessingTask,
     workerOnline,
     deleteTask,
-    updateDailyLimit
+    updateDailyLimit,
+    isAdmin,
+    teamLimit,
+    teamUsedTokens,
+    updateTeamLimit
   } = useOfflineCluster();
 
   const restoreInputRef = useRef(null);
@@ -606,6 +610,10 @@ export function App() {
             onSignOut={handleSignOut}
             onClearFailed={handleClearFailed}
             onChangeDailyLimit={updateDailyLimit}
+            isAdmin={isAdmin}
+            teamLimit={teamLimit}
+            teamUsedTokens={teamUsedTokens}
+            onChangeTeamLimit={updateTeamLimit}
           />
           </>
         }

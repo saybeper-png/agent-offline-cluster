@@ -6,7 +6,6 @@ module.exports = {
       interpreter: 'node',
       node_args: '--use-env-proxy --env-file=.env',
       env: {
-        https_proxy: 'http://127.0.0.1:7890',
         NODE_ENV: 'production'
       },
       autorestart: true,

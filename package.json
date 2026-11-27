@@ -4,12 +4,12 @@
   "type": "module",
   "scripts": {
     "sync:shared": "node scripts/syncShared.js",
-    "allow-user": "node --env-file-if-exists=.env scripts/allowUser.js",
-    "check:access": "node --env-file-if-exists=.env scripts/checkAccess.js",
+    "allow-user": "node --use-env-proxy --env-file-if-exists=.env scripts/allowUser.js",
+    "check:access": "node --use-env-proxy --env-file-if-exists=.env scripts/checkAccess.js",
     "check:python": "node --env-file-if-exists=.env scripts/checkSandbox.js",
-    "worker": "npm run sync:shared && cross-env HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 node --use-env-proxy --env-file-if-exists=.env scripts/worker.js",
+    "worker": "npm run sync:shared && node --use-env-proxy --env-file-if-exists=.env scripts/worker.js",
     "dev": "npm run sync:shared && vite",
-    "dev:full": "cross-env HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 NODE_OPTIONS=--use-env-proxy node scripts/devFull.js",
+    "dev:full": "cross-env NODE_OPTIONS=--use-env-proxy node scripts/devFull.js",
     "test:unit": "npm run sync:shared && vitest run src/tests/router.unit.test.js src/tests/core.unit.test.js",
     "test:unit:ci": "npm run sync:shared && vitest run src/tests/router.unit.test.js src/tests/core.unit.test.js --reporter=verbose",
     "test:rules": "vitest run src/tests/securityRules.test.js",
@@ -18,13 +18,17 @@
     "test:integration": "npm run sync:shared && node scripts/runIntegration.js",
     "test:smoke": "node scripts/smokeTest.js",
     "test:smoke:local": "node scripts/runSmokeLocal.js",
-    "smoke": "cross-env HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 FIREBASE_PROJECT_ID=demo-agent-offline-cluster node --use-env-proxy scripts/smokeTest.js",
+    "smoke": "cross-env FIREBASE_PROJECT_ID=demo-agent-offline-cluster node scripts/smokeTest.js",
     "test:verify": "npm run test:unit",
     "prebuild": "npm run test:verify",
     "build": "vite build",
     "deploy:spark": "npm run test:verify && npm run test:rules:emu && npm run test:integration && npm run build && firebase deploy --only hosting,firestore",
     "deploy:all": "npm run test:verify && npm run test:rules:emu && npm run test:integration && npm run build && firebase deploy --only hosting,firestore",
-    "prepare": "husky"
+    "prepare": "husky",
+    "set-limit": "node --use-env-proxy --env-file-if-exists=.env scripts/setLimit.js",
+    "check:worker": "node --use-env-proxy --env-file-if-exists=.env scripts/checkWorker.js",
+    "backup": "node --use-env-proxy --env-file-if-exists=.env scripts/backup.js",
+    "restore": "node --use-env-proxy --env-file-if-exists=.env scripts/restore.js"
   },
   "lint-staged": {
     "*.{js,jsx}": [

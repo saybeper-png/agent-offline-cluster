@@ -4,7 +4,8 @@ import {
   MODEL_COST_WEIGHTS,
   estimateTextTokens,
   evaluateBudgetStatus,
-  getModelGenerationConfig
+  getModelGenerationConfig,
+  readTeamConfig
 } from './modelRouterV2.js';
 
 export const MIN_OUTPUT_TOKENS = 1024;
@@ -39,23 +40,48 @@ export function planReservation(remainingWeighted, inputTokens, model) {
   return { maxOutputTokens, weighted: Math.ceil((inputTokens + maxOutputTokens) * weight) };
 }
 
-export async function reserveBudget({ db, convRef, timeZone, limit, inputTokens, model }) {
+export const teamRefs = (db) => ({
+  config: db.collection('team_config').doc('main'),
+  usage: db.collection('team_usage').doc('main')
+});
+
+const usedToday = (data, field, dateField, dateStr) =>
+  data?.[dateField] === dateStr && Number.isFinite(data[field]) ? data[field] : 0;
+
+// Резерв должен помещаться и в личный лимит, и в общий лимит команды.
+// Возвращает { exceeded: 'daily_limit_exceeded' | 'team_limit_exceeded' }, если места нет.
+export async function reserveBudget({ db, convRef, inputTokens, model }) {
+  const team = teamRefs(db);
   return db.runTransaction(async (tx) => {
-    const snap = await tx.get(convRef);
-    const data = snap.exists ? snap.data() : {};
-    const state = evaluateBudgetStatus({ ...data, dailyTokenLimit: limit }, timeZone);
-    const plan = planReservation(state.remainingTokens, inputTokens, model);
-    if (!plan) return null;
-    const update = { dailyTokenDate: state.dateStr, dailyTokensUsed: state.usedTokens + plan.weighted };
-    if (!Number.isFinite(data.dailyTokenLimit)) update.dailyTokenLimit = state.dailyLimit;
-    tx.set(convRef, update, { merge: true });
+    const config = readTeamConfig((await tx.get(team.config)).data());
+    const conv = (await tx.get(convRef)).data() || {};
+    const teamData = (await tx.get(team.usage)).data() || {};
+    const limit = Number.isFinite(conv.dailyTokenLimit) ? conv.dailyTokenLimit : config.memberDefaultLimit;
+    const state = evaluateBudgetStatus({ ...conv, dailyTokenLimit: limit }, config.timeZone);
+    const teamUsed = usedToday(teamData, 'used', 'date', state.dateStr);
+
+    if (!planReservation(state.remainingTokens, inputTokens, model)) return { exceeded: 'daily_limit_exceeded' };
+    const plan = planReservation(
+      Math.min(state.remainingTokens, Math.max(0, config.teamLimit - teamUsed)),
+      inputTokens,
+      model
+    );
+    if (!plan) return { exceeded: 'team_limit_exceeded' };
+
+    tx.set(convRef, { dailyTokenDate: state.dateStr, dailyTokensUsed: state.usedTokens + plan.weighted }, { merge: true });
+    tx.set(team.usage, { date: state.dateStr, used: teamUsed + plan.weighted }, { merge: true });
     return { ...plan, dateStr: state.dateStr };
   });
 }
 
 // Заменяет резерв фактическим расходом. Вызывается внутри транзакции после всех чтений.
-export function settleInTransaction(tx, convRef, convData, reservation, actualWeighted) {
-  if (!reservation || convData?.dailyTokenDate !== reservation.dateStr) return;
-  const used = Number.isFinite(convData.dailyTokensUsed) ? convData.dailyTokensUsed : 0;
-  tx.set(convRef, { dailyTokensUsed: Math.max(0, used - reservation.weighted + actualWeighted) }, { merge: true });
+export function settleInTransaction(tx, { convRef, convData, usageRef, usageData }, reservation, actualWeighted) {
+  if (!reservation) return;
+  const correct = (used) => Math.max(0, (Number.isFinite(used) ? used : 0) - reservation.weighted + actualWeighted);
+  if (convData?.dailyTokenDate === reservation.dateStr) {
+    tx.set(convRef, { dailyTokensUsed: correct(convData.dailyTokensUsed) }, { merge: true });
+  }
+  if (usageData?.date === reservation.dateStr) {
+    tx.set(usageRef, { used: correct(usageData.used) }, { merge: true });
+  }
 }

@@ -21,12 +21,12 @@ async function runSmokeTest() {
       throw new Error('Smoke-тест запускается только на эмуляторе: он создает тестового пользователя');
     }
     await db.collection('allowed_users').doc('smoke_test_user').set({ addedAt: Date.now() });
+    await db.collection('agent_conversations').doc('smoke_test_user').set({ dailyTokenLimit: 50000 });
     await docRef.set({
       userId: 'smoke_test_user',
       text: 'Спроектируй отказоустойчивую архитектуру транзакций с защитой от race condition и deadlock.',
       agentStatus: 'pending',
       preferredTier: 'auto',
-      dailyTokenLimit: 50000,
       createdAt: Date.now()
     });
 

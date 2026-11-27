@@ -1,4 +1,14 @@
 import { execSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { parseEnv } from 'node:util';
+
+// Из .env берутся только настройки прокси: остальные значения не должны попасть в эмуляторы
+if (fs.existsSync('.env')) {
+  const fileEnv = parseEnv(fs.readFileSync('.env', 'utf8'));
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']) {
+    if (fileEnv[key] && !process.env[key]) process.env[key] = fileEnv[key];
+  }
+}
 
 function freePort(port) {
   try {

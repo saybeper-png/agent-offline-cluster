@@ -83,7 +83,6 @@ describe('Firestore Security Rules — Agent Offline Cluster v2.5.1', () => {
           text: 'Проанализируй архитектуру микросервисов',
           agentStatus: 'pending',
           preferredTier: 'auto',
-          dailyTokenLimit: 100000,
           createdAt: Date.now()
         })
       );
@@ -152,7 +151,7 @@ describe('Firestore Security Rules — Agent Offline Cluster v2.5.1', () => {
       );
     });
 
-    test('6. enforces text length boundaries (1..131072), string preferredTier, and integer dailyTokenLimit bounds (5000..250000)', async () => {
+    test('6. enforces text length boundaries (1..131072), string preferredTier, and rejects client-supplied dailyTokenLimit', async () => {
       const aliceDb = testEnv.authenticatedContext('alice').firestore();
 
       await assertFails(
@@ -181,20 +180,12 @@ describe('Firestore Security Rules — Agent Offline Cluster v2.5.1', () => {
         })
       );
 
+      // Клиент не может передать собственный лимит вместе с задачей
       await assertFails(
-        setDoc(doc(aliceDb, 'agent_history', 'task_bad_limit_low'), {
+        setDoc(doc(aliceDb, 'agent_history', 'task_own_limit'), {
           userId: 'alice',
           text: 'Тест',
-          dailyTokenLimit: 1000,
-          agentStatus: 'pending'
-        })
-      );
-
-      await assertFails(
-        setDoc(doc(aliceDb, 'agent_history', 'task_bad_limit_high'), {
-          userId: 'alice',
-          text: 'Тест',
-          dailyTokenLimit: 999999,
+          dailyTokenLimit: 100000,
           agentStatus: 'pending'
         })
       );
@@ -252,37 +243,51 @@ describe('Firestore Security Rules — Agent Offline Cluster v2.5.1', () => {
   });
 
   describe('Collection: agent_conversations/{userId}', () => {
-    test('9. allows owner to create profile with valid dailyTokenLimit and serverTimestamp, and update only dailyTokenLimit', async () => {
-      const aliceDb = testEnv.authenticatedContext('alice').firestore();
-      const convRef = doc(aliceDb, 'agent_conversations', 'alice');
+    test('9. only an admin sets personal limits; a member can only read own profile', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'allowed_users', 'boss'), { role: 'admin' });
+        await setDoc(doc(adminDb, 'agent_conversations', 'alice'), { dailyTokenLimit: 50000 });
+      });
+      const alice = testEnv.authenticatedContext('alice').firestore();
+      const boss = testEnv.authenticatedContext('boss').firestore();
+      const aliceConv = doc(alice, 'agent_conversations', 'alice');
 
-      await assertSucceeds(
-        setDoc(convRef, {
-          timeZone: 'Europe/Moscow',
-          dailyTokenLimit: 50000,
-          createdAt: serverTimestamp()
-        })
-      );
+      await assertSucceeds(getDoc(aliceConv));
+      await assertFails(updateDoc(aliceConv, { dailyTokenLimit: 250000 }));
+      await assertFails(updateDoc(aliceConv, { dailyTokensUsed: 0 }));
+      await assertFails(setDoc(doc(alice, 'agent_conversations', 'bob'), { dailyTokenLimit: 250000 }));
+      await assertFails(deleteDoc(aliceConv));
 
-      await assertSucceeds(
-        updateDoc(convRef, {
-          dailyTokenLimit: 100000
-        })
-      );
+      await assertSucceeds(updateDoc(doc(boss, 'agent_conversations', 'alice'), { dailyTokenLimit: 100000 }));
+      await assertSucceeds(setDoc(doc(boss, 'agent_conversations', 'bob'), { dailyTokenLimit: 25000, createdAt: serverTimestamp() }));
+      await assertFails(updateDoc(doc(boss, 'agent_conversations', 'alice'), { dailyTokensUsed: 0 }));
+      await assertFails(updateDoc(doc(boss, 'agent_conversations', 'alice'), { dailyTokenLimit: 999999 }));
+    });
+  });
 
-      await assertFails(
-        updateDoc(convRef, {
-          dailyTokensUsed: 0
-        })
-      );
+  describe('Roles and team limits', () => {
+    test('12. members cannot change access list, roles or team limits', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        await setDoc(doc(context.firestore(), 'allowed_users', 'boss'), { role: 'admin' });
+      });
+      const alice = testEnv.authenticatedContext('alice').firestore();
+      const boss = testEnv.authenticatedContext('boss').firestore();
 
-      await assertFails(
-        updateDoc(convRef, {
-          timeZone: 'America/New_York'
-        })
-      );
+      await assertFails(updateDoc(doc(alice, 'allowed_users', 'alice'), { role: 'admin' }));
+      await assertFails(deleteDoc(doc(alice, 'allowed_users', 'bob')));
+      await assertFails(getDoc(doc(alice, 'allowed_users', 'bob')));
+      await assertFails(setDoc(doc(alice, 'team_config', 'main'), { dailyTokenLimit: 10000000 }));
+      await assertFails(setDoc(doc(alice, 'team_usage', 'main'), { used: 0 }));
+      await assertSucceeds(getDoc(doc(alice, 'team_config', 'main')));
+      await assertSucceeds(getDoc(doc(alice, 'team_usage', 'main')));
 
-      await assertFails(deleteDoc(convRef));
+      await assertSucceeds(getDoc(doc(boss, 'allowed_users', 'alice')));
+      await assertSucceeds(setDoc(doc(boss, 'team_config', 'main'), { dailyTokenLimit: 1000000 }));
+      await assertFails(setDoc(doc(boss, 'team_config', 'main'), { dailyTokenLimit: 1 }));
+      await assertFails(setDoc(doc(boss, 'team_usage', 'main'), { used: 0 }));
+      // Роли и список доступа даже администратор меняет только через Admin SDK
+      await assertFails(updateDoc(doc(boss, 'allowed_users', 'alice'), { role: 'admin' }));
     });
   });
 
