@@ -43,3 +43,8 @@ functions/.secret.local
 
 Projects/
 backups/
+
+# CA прокси-шлюза и Python-кэш — генерируются локально, не коммитятся (см. SECURITY.md)
+.aoc-ca/
+__pycache__/
+*.pyc

@@ -1,0 +1,8 @@
+# Отдельный образ для контейнера-шлюза aoc-net-proxy.
+# Не переиспользует образ песочницы (Dockerfile.sandbox): прокси нужна cryptography
+# для MITM-кэша, а песочнице её видеть незачем — разные профили зависимостей.
+ARG PY_VERSION=3.13
+FROM python:${PY_VERSION}-slim
+COPY requirements.proxy.txt /tmp/requirements.proxy.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.proxy.txt \
+    && rm -f /tmp/requirements.proxy.txt

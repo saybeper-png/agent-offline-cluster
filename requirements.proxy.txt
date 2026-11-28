@@ -1,0 +1,3 @@
+# Зависимости образа прокси-шлюза (aoc-net-proxy), отдельные от requirements.sandbox.txt.
+# cryptography нужна только для генерации локального CA и leaf-сертификатов (MITM-кэш, см. SECURITY.md).
+cryptography>=42,<43
