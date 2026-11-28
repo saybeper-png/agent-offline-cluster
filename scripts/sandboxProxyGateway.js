@@ -21,6 +21,12 @@ export const CACHE_VOLUME_NAME = 'aoc-proxy-cache';
 const LOCAL_CA_DIR = path.resolve(ROOT_DIR, '.aoc-ca');
 const LOCAL_CA_CERT_PATH = path.join(LOCAL_CA_DIR, 'ca.crt');
 
+// Токен прокси персистится на диск, а не только в памяти процесса. Это ключевая часть шага D:
+// in-memory activeKey/activeToken обнуляются при каждом перезапуске воркера, и без персистентного
+// токена ensureSandboxProxy был бы вынужден безусловно сносить и поднимать контейнер-шлюз заново
+// при любом рестарте процесса — даже если список доменов team_config/main не менялся ни разу.
+const LOCAL_TOKEN_PATH = path.join(LOCAL_CA_DIR, 'proxy-token.txt');
+
 function dockerExec(args, timeout = 15000) {
   return new Promise((resolve) => {
     execFile('docker', args, { windowsHide: true, timeout }, (err, stdout, stderr) => {
@@ -37,6 +43,45 @@ export async function stopSandboxProxy() {
   activeKey = null;
   activeToken = null;
   await dockerExec(['rm', '-f', PROXY_CONTAINER_NAME], 10000);
+  try {
+    fs.unlinkSync(LOCAL_TOKEN_PATH);
+  } catch {
+    // файла могло и не быть — не ошибка
+  }
+}
+
+function readPersistedToken() {
+  try {
+    const token = fs.readFileSync(LOCAL_TOKEN_PATH, 'utf8').trim();
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedToken(token) {
+  fs.mkdirSync(LOCAL_CA_DIR, { recursive: true });
+  fs.writeFileSync(LOCAL_TOKEN_PATH, token, { mode: 0o600 });
+}
+
+// Читает реальные переменные окружения УЖЕ ЗАПУЩЕННОГО контейнера-шлюза (а не то, что мы
+// ожидаем) — источник истины для идемпотентной проверки ниже, а не только наше предположение.
+async function inspectRunningProxyEnv() {
+  const res = await dockerExec(['inspect', '-f', '{{json .Config.Env}}', PROXY_CONTAINER_NAME], 5000);
+  if (!res.ok) return null;
+  let envList;
+  try {
+    envList = JSON.parse(res.stdout.trim());
+  } catch {
+    return null;
+  }
+  const map = {};
+  for (const kv of envList) {
+    const idx = kv.indexOf('=');
+    if (idx === -1) continue;
+    map[kv.slice(0, idx)] = kv.slice(idx + 1);
+  }
+  return map;
 }
 
 // Собирает отдельный образ прокси (Dockerfile.proxy, requirements.proxy.txt) один раз за процесс.
@@ -81,19 +126,49 @@ export async function ensureSandboxProxy({ allowedDomains = [], cacheEnabled = t
     throw new Error('Белый список доменов пуст — добавьте хотя бы один домен в настройках сети Python.');
   }
 
-  // Ключ больше не зависит от image: прокси теперь всегда свой отдельный образ (PROXY_IMAGE),
-  // а домены читаются из общего файла (см. loadMasterDomainAllowlist) — задачи больше не
-  // пересоздают шлюз друг под друга при разных запросах (см. SECURITY.md, пункт D).
+  // Единственный источник allowedDomains в этом проекте — team_config/main (одна команда,
+  // не мульти-тенант, см. scripts/worker.js), поэтому список реально меняется только когда
+  // администратор правит его в Firestore. Ключ ниже существует именно для ТАКОГО случая —
+  // это законная причина пересоздать шлюз (новый ALLOWED_DOMAINS должен применяться).
   const key = cleanDomains.join(',') + '|cache=' + cacheEnabled;
+
+  // Быстрый путь: токен уже в памяти этого процесса и совпадает с текущим запросом.
   if (activeKey === key && activeToken) {
     const running = await dockerExec(['inspect', '-f', '{{.State.Running}}', PROXY_CONTAINER_NAME], 5000);
     if (running.ok && running.stdout.trim() === 'true') {
       return {
         networkName: INTERNAL_NET_NAME,
         proxyUrl: 'http://aoc:' + activeToken + '@' + PROXY_CONTAINER_NAME + ':' + PROXY_PORT,
-        caCertPath: LOCAL_CA_CERT_PATH
+        caCertPath: cacheEnabled ? LOCAL_CA_CERT_PATH : null
       };
     }
+  }
+
+  // Устойчивый путь (шаг D): activeKey/activeToken обнуляются при каждом перезапуске
+  // воркера, но сам контейнер-шлюз в Docker при этом продолжает работать. Без этой проверки
+  // любой рестарт воркера безусловно сносил бы и поднимал шлюз заново — даже когда домены
+  // не менялись ни разу. Сверяем РЕАЛЬНЫЕ env переменные уже запущенного контейнера (а не
+  // предположения) с тем, что нужно сейчас, и переиспользуем его вместе с токеном,
+  // сохранённым на диск при прошлом запуске.
+  const runningEnv = await inspectRunningProxyEnv();
+  if (
+    runningEnv &&
+    runningEnv.ALLOWED_DOMAINS === cleanDomains.join(',') &&
+    (runningEnv.MITM_ENABLED === 'true') === Boolean(cacheEnabled)
+  ) {
+    const persistedToken = readPersistedToken();
+    if (persistedToken) {
+      activeKey = key;
+      activeToken = persistedToken;
+      return {
+        networkName: INTERNAL_NET_NAME,
+        proxyUrl: 'http://aoc:' + persistedToken + '@' + PROXY_CONTAINER_NAME + ':' + PROXY_PORT,
+        caCertPath: cacheEnabled && fs.existsSync(LOCAL_CA_CERT_PATH) ? LOCAL_CA_CERT_PATH : null
+      };
+    }
+    // Контейнер запущен с нужными доменами, но токен потерян (например, .aoc-ca/ удалили
+    // вручную) — без него мы не можем аутентифицироваться перед уже работающим прокси.
+    // В этом редком случае всё же пересоздаём шлюз ниже, с новым токеном.
   }
 
   await ensureProxyImage();
@@ -152,6 +227,10 @@ export async function ensureSandboxProxy({ allowedDomains = [], cacheEnabled = t
   if (!runRes.ok) {
     throw new Error('Не удалось запустить прокси-шлюз ' + PROXY_CONTAINER_NAME + ': ' + runRes.stderr.trim());
   }
+
+  // Сохраняем токен сразу после успешного запуска — именно это переживает рестарт воркера
+  // и позволяет устойчивому пути выше распознать уже работающий шлюз в следующий раз.
+  writePersistedToken(token);
 
   // 4. Подключаем прокси-шлюз ко второй (внутренней) сети aoc-sandbox-net
   const connectRes = await dockerExec(['network', 'connect', INTERNAL_NET_NAME, PROXY_CONTAINER_NAME], 10000);
