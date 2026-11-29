@@ -32,7 +32,8 @@ import {
   sanitizeTeamLimit,
   sanitizeDomainList,
   resolveEffectivePythonNetConfig,
-  PYTHON_FULL_NET_TTL_MS
+  PYTHON_FULL_NET_TTL_MS,
+  sanitizeSharedFileList
 } from '../../functions/modelRouterV2.js';
 
 const HISTORY_PAGE_SIZE = 50;
@@ -377,6 +378,20 @@ export function useOfflineCluster() {
     [isAdmin]
   );
 
+  // Шаг B: список "горячих" файлов (team_config/main.pythonSharedFiles) — не связан с
+  // pythonNetMode, см. SECURITY.md.
+  const updateSharedFiles = useCallback(
+    async (sharedFiles) => {
+      if (!isAdmin) return;
+      await setDoc(
+        doc(db, 'team_config', 'main'),
+        { pythonSharedFiles: sanitizeSharedFileList(sharedFiles) },
+        { merge: true }
+      ).catch(() => {});
+    },
+    [isAdmin]
+  );
+
   return {
     user,
     authReady,
@@ -401,6 +416,8 @@ export function useOfflineCluster() {
     pythonNetMode: effectivePythonNet.mode,
     pythonAllowedDomains: effectivePythonNet.allowedDomains,
     pythonNetFullUntil: effectivePythonNet.fullUntil,
-    updatePythonNetConfig
+    updatePythonNetConfig,
+    pythonSharedFiles: effectivePythonNet.sharedFiles,
+    updateSharedFiles
   };
 }

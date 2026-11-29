@@ -313,6 +313,33 @@ describe('Firestore Security Rules — Agent Offline Cluster v2.5.1', () => {
       );
     });
 
+    test('14. only an admin can set pythonSharedFiles, and only within the size limit', async () => {
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        const adminDb = context.firestore();
+        await setDoc(doc(adminDb, 'allowed_users', 'boss'), { role: 'admin' });
+      });
+      const alice = testEnv.authenticatedContext('alice').firestore();
+      const boss = testEnv.authenticatedContext('boss').firestore();
+
+      await assertFails(
+        setDoc(doc(alice, 'team_config', 'main'), {
+          pythonSharedFiles: [{ url: 'https://example.com/report.csv', name: 'report.csv' }]
+        })
+      );
+      await assertSucceeds(
+        setDoc(doc(boss, 'team_config', 'main'), {
+          pythonSharedFiles: [{ url: 'https://example.com/report.csv', name: 'report.csv' }]
+        })
+      );
+      // Деталь (https-only, безопасное имя) проверяется позже worker'ом через
+      // sanitizeSharedFileList — на уровне правил ограничиваем только тип и размер списка.
+      await assertFails(
+        setDoc(doc(boss, 'team_config', 'main'), {
+          pythonSharedFiles: Array.from({ length: 13 }, (_, i) => ({ url: 'https://example.com/' + i }))
+        })
+      );
+    });
+
   });
 
   describe('Access allowlist', () => {

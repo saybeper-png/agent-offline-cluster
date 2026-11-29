@@ -104,7 +104,7 @@ service cloud.firestore {
       allow create, update: if isAdmin() && docId == 'main'
         && request.resource.data.keys().hasOnly([
           'dailyTokenLimit', 'memberDefaultLimit', 'timeZone',
-          'pythonNetMode', 'pythonAllowedDomains', 'pythonNetFullUntil'
+          'pythonNetMode', 'pythonAllowedDomains', 'pythonNetFullUntil', 'pythonSharedFiles'
         ])
         && (!('dailyTokenLimit' in request.resource.data) || isLimit(request.resource.data.dailyTokenLimit, 10000000))
         && (!('memberDefaultLimit' in request.resource.data) || isLimit(request.resource.data.memberDefaultLimit, 250000))
@@ -114,7 +114,14 @@ service cloud.firestore {
           request.resource.data.pythonAllowedDomains is list
           && request.resource.data.pythonAllowedDomains.size() <= 30
         ))
-        && (!('pythonNetFullUntil' in request.resource.data) || request.resource.data.pythonNetFullUntil is int);
+        && (!('pythonNetFullUntil' in request.resource.data) || request.resource.data.pythonNetFullUntil is int)
+        // Шаг B: детальная проверка url/name (https-only, безопасное имя файла) всё равно
+        // выполняется воркером через sanitizeSharedFileList перед использованием — здесь,
+        // как и для pythonAllowedDomains выше, только форма и предел количества.
+        && (!('pythonSharedFiles' in request.resource.data) || (
+          request.resource.data.pythonSharedFiles is list
+          && request.resource.data.pythonSharedFiles.size() <= 12
+        ));
       allow delete: if false;
     }
 

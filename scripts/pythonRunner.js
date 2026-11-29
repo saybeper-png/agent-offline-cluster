@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
 import { INTERNAL_NET_NAME, ensureSandboxProxy } from './sandboxProxyGateway.js';
+import { SHARED_MOUNT_PATH, ensureSharedFilesVolume } from './sharedFilesWarmer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -40,6 +41,12 @@ export function isPythonNetSwitchAllowed(env = process.env) {
   return String(env.PYTHON_ALLOW_NET_SWITCH || '').toLowerCase() === 'true';
 }
 
+// Кэш в прокси требует MITM (см. SECURITY.md) — можно выключить одной переменной,
+// тогда шлюз откатывается на прежний прозрачный туннель без кэша.
+export function isProxyCacheEnabled(env = process.env) {
+  return String(env.PYTHON_PROXY_CACHE || 'true').toLowerCase() !== 'false';
+}
+
 // Код в контейнере никогда не выполняется от root: на Windows и при воркере от root берется nobody.
 export function sandboxUser(uid, gid) {
   if (Number.isInteger(uid) && uid > 0) return uid + ':' + (gid > 0 ? gid : NOBODY);
@@ -54,7 +61,9 @@ export function buildDockerArgs({
   gid,
   netMode = 'none',
   networkName = INTERNAL_NET_NAME,
-  proxyUrl = ''
+  proxyUrl = '',
+  caCertPath = null,
+  sharedVolumeName = null
 }) {
   let networkFlag = 'none';
   if (netMode === 'allowlist') networkFlag = networkName;
@@ -66,6 +75,15 @@ export function buildDockerArgs({
     '-e', 'MPLCONFIGDIR=/tmp'
   ];
 
+  const volumeArgs = ['-v', workDir + ':/work'];
+
+  // Шаг B: общий volume с заранее прогретыми файлами — монтируется read-only независимо
+  // от netMode (даже при 'none' задаче не нужна сеть, чтобы прочитать такой файл по
+  // SHARED_MOUNT_PATH, т.к. он уже заполнен воркером заранее, см. sharedFilesWarmer.js).
+  if (sharedVolumeName) {
+    volumeArgs.push('-v', sharedVolumeName + ':' + SHARED_MOUNT_PATH + ':ro');
+  }
+
   if (netMode === 'allowlist' && proxyUrl) {
     envArgs.push(
       '-e', 'HTTP_PROXY=' + proxyUrl,
@@ -74,6 +92,22 @@ export function buildDockerArgs({
       '-e', 'https_proxy=' + proxyUrl,
       '-e', 'NO_PROXY=localhost,127.0.0.1'
     );
+
+    // Прокси терминирует TLS своим локальным CA, чтобы кэшировать ответы (MITM, см. SECURITY.md).
+    // Без доверия к этому CA любой HTTPS-запрос из песочницы будет падать с ошибкой проверки
+    // сертификата — поэтому публичный ca.crt монтируется read-only и прописывается во все
+    // переменные, которые проверяют популярные HTTP-клиенты Python (requests/urllib3, pip,
+    // стандартный ssl-модуль) и Node (на случай скриптов, дергающих npm/fetch).
+    if (caCertPath) {
+      volumeArgs.push('-v', caCertPath + ':/etc/aoc-proxy-ca.crt:ro');
+      envArgs.push(
+        '-e', 'REQUESTS_CA_BUNDLE=/etc/aoc-proxy-ca.crt',
+        '-e', 'SSL_CERT_FILE=/etc/aoc-proxy-ca.crt',
+        '-e', 'CURL_CA_BUNDLE=/etc/aoc-proxy-ca.crt',
+        '-e', 'PIP_CERT=/etc/aoc-proxy-ca.crt',
+        '-e', 'NODE_EXTRA_CA_CERTS=/etc/aoc-proxy-ca.crt'
+      );
+    }
   }
 
   return [
@@ -89,7 +123,7 @@ export function buildDockerArgs({
     '--security-opt', 'no-new-privileges',
     '--read-only', '--tmpfs', '/tmp:rw,size=64m',
     '--user', sandboxUser(uid, gid),
-    '-v', workDir + ':/work', '-w', '/work',
+    ...volumeArgs, '-w', '/work',
     ...envArgs,
     image,
     'python', '-X', 'utf8', 'script.py'
@@ -180,14 +214,26 @@ export async function runInSandbox(code, env = process.env, netConfig = null) {
   try {
     let networkName = INTERNAL_NET_NAME;
     let proxyUrl = '';
+    let caCertPath = null;
+    let sharedVolumeName = null;
 
     if (effectiveMode === 'allowlist') {
       const gw = await ensureSandboxProxy({
-        image,
-        allowedDomains: netConfig?.allowedDomains || []
+        allowedDomains: netConfig?.allowedDomains || [],
+        cacheEnabled: isProxyCacheEnabled(env)
       });
       networkName = gw.networkName;
       proxyUrl = gw.proxyUrl;
+      caCertPath = gw.caCertPath;
+    }
+
+    // Шаг B: не критично для безопасности (в отличие от прокси выше) — ошибка прогрева
+    // не должна останавливать задачу, песочница просто останется без /work/shared в этом запуске.
+    try {
+      const shared = await ensureSharedFilesVolume(netConfig?.sharedFiles || [], image, env);
+      sharedVolumeName = shared?.volumeName || null;
+    } catch (err) {
+      console.warn('[PythonRunner] Не удалось подготовить общий volume с файлами:', err.message);
     }
 
     fs.writeFileSync(path.join(workDir, 'script.py'), code, 'utf8');
@@ -203,7 +249,9 @@ export async function runInSandbox(code, env = process.env, netConfig = null) {
       gid: process.getgid?.(),
       netMode: effectiveMode,
       networkName,
-      proxyUrl
+      proxyUrl,
+      caCertPath,
+      sharedVolumeName
     });
 
     const result = await new Promise((resolve) => {
