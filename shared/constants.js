@@ -43,6 +43,9 @@ export const DEFAULT_TEAM_DAILY_LIMIT = 500000;
 export const MAX_TEAM_DAILY_LIMIT = 10000000;
 export const LEASE_TIMEOUT_MS = 550000;
 export const CONTEXT_HISTORY_LIMIT = 6;
+// Сколько задач одного пользователя могут одновременно ждать/обрабатываться, прежде чем
+// новые будут отклонены как burst — до того, как они успеют захватить lease у воркера.
+export const MAX_OPEN_TASKS_PER_USER = 8;
 
 export const FALLBACK_CHAIN = [
   MODELS.G4_CARBON,

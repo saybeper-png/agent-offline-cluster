@@ -28,6 +28,22 @@ export function estimateInputTokens(contents = [], systemInstruction = '') {
   return Math.max(1, total);
 }
 
+// Точный подсчет через API модели (ai.models.countTokens), с откатом на эвристику выше
+// при недоступности сети/метода — резерв бюджета не должен зависеть от лишнего вызова.
+export async function estimateInputTokensPrecise(ai, model, contents, systemInstruction = '') {
+  try {
+    const request = { model, contents };
+    const trimmed = typeof systemInstruction === 'string' ? systemInstruction.trim() : '';
+    if (trimmed) request.config = { systemInstruction: trimmed };
+    const result = await ai.models.countTokens(request);
+    const total = Number(result?.totalTokens);
+    if (Number.isFinite(total) && total > 0) return { tokens: total, estimated: false };
+  } catch (_err) {
+    // SDK недоступен, метод не поддержан моделью или сетевая ошибка — используем эвристику
+  }
+  return { tokens: estimateInputTokens(contents, systemInstruction), estimated: true };
+}
+
 // Возвращает null, если даже минимальный ответ не помещается в остаток.
 export function planReservation(remainingWeighted, inputTokens, model) {
   const start = FALLBACK_CHAIN.indexOf(model);

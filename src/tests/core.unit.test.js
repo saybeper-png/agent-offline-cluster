@@ -6,8 +6,10 @@ import { reserveBudget, settleInTransaction, teamRefs } from '../../functions/bu
 import { readTeamConfig, getLocalDateString } from '../../functions/modelRouterV2.js';
 import { evaluateWorker, decideAlert } from '../../scripts/workerAlert.js';
 import { exportDatabase, importDocuments, neutralize, checkRestore } from '../../scripts/backupCore.js';
-import { planReservation, MIN_OUTPUT_TOKENS } from '../../functions/budget.js';
-import { MODELS } from '../../functions/modelRouterV2.js';
+import { planReservation, MIN_OUTPUT_TOKENS, estimateInputTokensPrecise, estimateInputTokens } from '../../functions/budget.js';
+import { recordDailyOutcome, evaluateTelemetryHealth, telemetryDocId } from '../../functions/telemetry.js';
+import { exceedsBurstLimit } from '../../functions/taskProcessor.js';
+import { MODELS, MAX_OPEN_TASKS_PER_USER } from '../../functions/modelRouterV2.js';
 import { shouldIncludePath, containsSecret } from '../utils/projectBundler.js';
 import { toMap, fromMap, mergeMaps, hashMap } from '../utils/workspaceModel.js';
 
@@ -301,5 +303,62 @@ describe('operations', () => {
     expect(Boolean(check(['f', '--project', 'prod', '--yes'], 'prod').error)).toBe(true);
     expect(Boolean(check(['f', '--project', 'test', '--yes'], 'test', false).error)).toBe(true);
     expect(Boolean(check(['f', '--yes'], 'test').error)).toBe(true);
+  });
+});
+
+describe('quick-win improvements', () => {
+  test('burst limit rejects a user with too many open tasks', () => {
+    expect(exceedsBurstLimit(MAX_OPEN_TASKS_PER_USER)).toBe(false);
+    expect(exceedsBurstLimit(MAX_OPEN_TASKS_PER_USER + 1)).toBe(true);
+    expect(exceedsBurstLimit(0)).toBe(false);
+  });
+
+  test('precise token estimate uses countTokens when available, falls back on error', async () => {
+    const okAi = { models: { countTokens: async () => ({ totalTokens: 42 }) } };
+    const okResult = await estimateInputTokensPrecise(okAi, MODELS.G3_FLASH, [{ parts: [{ text: 'hi' }] }], '');
+    expect(okResult).toEqual({ tokens: 42, estimated: false });
+
+    const contents = [{ parts: [{ text: 'привет мир' }] }];
+    const brokenAi = { models: { countTokens: async () => { throw new Error('offline'); } } };
+    const fallback = await estimateInputTokensPrecise(brokenAi, MODELS.G3_FLASH, contents, '');
+    expect(fallback).toEqual({ tokens: estimateInputTokens(contents, ''), estimated: true });
+
+    const noSdk = { models: {} };
+    expect((await estimateInputTokensPrecise(noSdk, MODELS.G3_FLASH, contents, '')).estimated).toBe(true);
+  });
+
+  test('telemetry health alerts only once enough samples show a high failure rate', () => {
+    expect(evaluateTelemetryHealth({ completed: 2, failed: 1 }).ok).toBe(true); // мало данных
+    expect(evaluateTelemetryHealth({ completed: 3, failed: 7 }).ok).toBe(false); // 70% ошибок
+    expect(evaluateTelemetryHealth({ completed: 8, failed: 2 }).ok).toBe(true); // 20% ошибок
+    expect(evaluateTelemetryHealth({}).ok).toBe(true);
+  });
+
+  test('daily outcome counters accumulate per status and ignore unknown statuses', async () => {
+    const data = new Map();
+    const db = {
+      collection: (name) => ({
+        doc: (id) => ({
+          set: async (patch) => {
+            const path = name + '/' + id;
+            const prev = data.get(path) || {};
+            const next = { ...prev };
+            for (const [k, v] of Object.entries(patch)) {
+              next[k] = v && typeof v === 'object' && '__inc' in v ? (prev[k] || 0) + v.__inc : v;
+            }
+            data.set(path, next);
+          }
+        })
+      })
+    };
+    const FieldValueInc = { increment: (n) => ({ __inc: n }) };
+    const dateStr = '2026-11-29';
+    await recordDailyOutcome(db, FieldValueInc, dateStr, { status: 'completed' });
+    await recordDailyOutcome(db, FieldValueInc, dateStr, { status: 'failed', budgetThrottled: true });
+    await recordDailyOutcome(db, FieldValueInc, dateStr, { status: 'ignored' });
+    const stored = data.get('system_status/' + telemetryDocId(dateStr));
+    expect(stored.completed).toBe(1);
+    expect(stored.failed).toBe(1);
+    expect(stored.budgetThrottled).toBe(1);
   });
 });
