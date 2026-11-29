@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
 import { INTERNAL_NET_NAME, ensureSandboxProxy } from './sandboxProxyGateway.js';
+import { SHARED_MOUNT_PATH, ensureSharedFilesVolume } from './sharedFilesWarmer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -61,7 +62,8 @@ export function buildDockerArgs({
   netMode = 'none',
   networkName = INTERNAL_NET_NAME,
   proxyUrl = '',
-  caCertPath = null
+  caCertPath = null,
+  sharedVolumeName = null
 }) {
   let networkFlag = 'none';
   if (netMode === 'allowlist') networkFlag = networkName;
@@ -74,6 +76,13 @@ export function buildDockerArgs({
   ];
 
   const volumeArgs = ['-v', workDir + ':/work'];
+
+  // Шаг B: общий volume с заранее прогретыми файлами — монтируется read-only независимо
+  // от netMode (даже при 'none' задаче не нужна сеть, чтобы прочитать такой файл по
+  // SHARED_MOUNT_PATH, т.к. он уже заполнен воркером заранее, см. sharedFilesWarmer.js).
+  if (sharedVolumeName) {
+    volumeArgs.push('-v', sharedVolumeName + ':' + SHARED_MOUNT_PATH + ':ro');
+  }
 
   if (netMode === 'allowlist' && proxyUrl) {
     envArgs.push(
@@ -206,6 +215,7 @@ export async function runInSandbox(code, env = process.env, netConfig = null) {
     let networkName = INTERNAL_NET_NAME;
     let proxyUrl = '';
     let caCertPath = null;
+    let sharedVolumeName = null;
 
     if (effectiveMode === 'allowlist') {
       const gw = await ensureSandboxProxy({
@@ -215,6 +225,15 @@ export async function runInSandbox(code, env = process.env, netConfig = null) {
       networkName = gw.networkName;
       proxyUrl = gw.proxyUrl;
       caCertPath = gw.caCertPath;
+    }
+
+    // Шаг B: не критично для безопасности (в отличие от прокси выше) — ошибка прогрева
+    // не должна останавливать задачу, песочница просто останется без /work/shared в этом запуске.
+    try {
+      const shared = await ensureSharedFilesVolume(netConfig?.sharedFiles || [], image, env);
+      sharedVolumeName = shared?.volumeName || null;
+    } catch (err) {
+      console.warn('[PythonRunner] Не удалось подготовить общий volume с файлами:', err.message);
     }
 
     fs.writeFileSync(path.join(workDir, 'script.py'), code, 'utf8');
@@ -231,7 +250,8 @@ export async function runInSandbox(code, env = process.env, netConfig = null) {
       netMode: effectiveMode,
       networkName,
       proxyUrl,
-      caCertPath
+      caCertPath,
+      sharedVolumeName
     });
 
     const result = await new Promise((resolve) => {

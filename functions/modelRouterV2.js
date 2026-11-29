@@ -310,4 +310,4 @@ export async function generateWithCascadeFallback(ai, routeDecision, contents, s
   finalErr.retryable = true;
   throw finalErr;
 }
-export { PYTHON_NET_MODES, PYTHON_FULL_NET_TTL_MS, DEFAULT_PYTHON_ALLOWED_DOMAINS, sanitizeDomainList, resolveEffectivePythonNetConfig } from './shared/constants.js';
+export { PYTHON_NET_MODES, PYTHON_FULL_NET_TTL_MS, DEFAULT_PYTHON_ALLOWED_DOMAINS, sanitizeDomainList, resolveEffectivePythonNetConfig, MAX_SHARED_FILES, sanitizeSharedFileList } from './shared/constants.js';

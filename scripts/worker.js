@@ -136,7 +136,8 @@ const pythonQueue = createPythonQueue({
     }
     return runInSandbox(code, process.env, {
       mode: netState.mode,
-      allowedDomains: netState.allowedDomains
+      allowedDomains: netState.allowedDomains,
+      sharedFiles: netState.sharedFiles
     });
   },
   isEnabled: () => isPythonRunnerEnabled()

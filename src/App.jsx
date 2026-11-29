@@ -158,7 +158,9 @@ export function App() {
     pythonNetMode,
     pythonAllowedDomains,
     pythonNetFullUntil,
-    updatePythonNetConfig
+    updatePythonNetConfig,
+    pythonSharedFiles,
+    updateSharedFiles
   } = useOfflineCluster();
 
   const restoreInputRef = useRef(null);
@@ -622,6 +624,8 @@ export function App() {
             pythonAllowedDomains={pythonAllowedDomains}
             pythonNetFullUntil={pythonNetFullUntil}
             onChangePythonNetConfig={updatePythonNetConfig}
+            pythonSharedFiles={pythonSharedFiles}
+            onChangeSharedFiles={updateSharedFiles}
           />
           </>
         }

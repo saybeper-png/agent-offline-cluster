@@ -61,10 +61,14 @@ export function ModelTelemetryDashboard({
   pythonNetMode = 'none',
   pythonAllowedDomains = [],
   pythonNetFullUntil = 0,
-  onChangePythonNetConfig
+  onChangePythonNetConfig,
+  pythonSharedFiles = [],
+  onChangeSharedFiles
 }) {
   const [domainsModalOpen, setDomainsModalOpen] = useState(false);
   const [domainsDraft, setDomainsDraft] = useState('');
+  const [sharedFilesModalOpen, setSharedFilesModalOpen] = useState(false);
+  const [sharedFilesDraft, setSharedFilesDraft] = useState('');
 
   const fullRemainingMin =
     pythonNetMode === 'full' && pythonNetFullUntil > Date.now()
@@ -95,6 +99,25 @@ export function ModelTelemetryDashboard({
       .filter(Boolean);
     onChangePythonNetConfig?.({ mode: 'allowlist', allowedDomains: parsed });
     setDomainsModalOpen(false);
+  };
+
+  // Шаг B: по строке "url [имя]" — имя опционально, выводится из пути URL, если не задано.
+  const openSharedFilesEditor = () => {
+    setSharedFilesDraft((pythonSharedFiles || []).map((f) => f.url + (f.name ? ' ' + f.name : '')).join('\n'));
+    setSharedFilesModalOpen(true);
+  };
+
+  const saveSharedFilesEditor = () => {
+    const parsed = sharedFilesDraft
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [url, name] = line.split(/\s+/);
+        return { url, name };
+      });
+    onChangeSharedFiles?.(parsed);
+    setSharedFilesModalOpen(false);
   };
   const ratio = dailyLimit > 0 ? Math.min(100, Math.round((todayUsedTokens / dailyLimit) * 100)) : 0;
   const barColor = ratio >= 95 ? '#DC2626' : ratio >= 70 ? '#D97706' : '#10B981';
@@ -213,6 +236,17 @@ export function ModelTelemetryDashboard({
             <span className="net-warn-badge" title="Режим полной сети автоматически отключится по таймеру">
               ⚠ Полная сеть: ~{fullRemainingMin} мин
             </span>
+          )}
+          {isAdmin && onChangeSharedFiles && (
+            <button
+              type="button"
+              className="btn-ghost"
+              aria-label="Настроить общий read-only volume с горячими файлами для Python"
+              title="Файлы, заранее загруженные в /work/shared всех песочниц (без обращения в сеть из задачи)"
+              onClick={openSharedFilesEditor}
+            >
+              ⚙ Файлы ({pythonSharedFiles.length})
+            </button>
           )}
 
           {failedCount > 0 && onClearFailed && (
@@ -345,6 +379,35 @@ export function ModelTelemetryDashboard({
                 Отмена
               </button>
               <button type="button" className="btn-primary" onClick={saveDomainsEditor}>
+                Сохранить список
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sharedFilesModalOpen && (
+        <div className="net-modal-backdrop" role="dialog" aria-modal="true" aria-label="Общий read-only volume с горячими файлами">
+          <div className="net-modal-card">
+            <h3 style={{ margin: '0 0 8px', fontSize: '15px' }}>Горячие файлы песочницы (/work/shared, read-only)</h3>
+            <p style={{ margin: '0 0 10px', fontSize: '12px', color: 'var(--text-muted)' }}>
+              По одному файлу в строке: «https://адрес [необязательное-имя]» (до 12). Только https.
+              Воркер скачивает их один раз в общий Docker-volume и монтирует read-only во все
+              песочницы — задачам не нужна сеть, чтобы их прочитать, это работает даже при «Без сети».
+            </p>
+            <textarea
+              className="net-modal-textarea"
+              rows={8}
+              aria-label="Список горячих файлов"
+              value={sharedFilesDraft}
+              onChange={(e) => setSharedFilesDraft(e.target.value)}
+              placeholder={'https://example.com/data/reference.csv\nhttps://example.com/templates/report.xlsx report_template.xlsx'}
+            />
+            <div className="net-modal-actions">
+              <button type="button" className="btn-ghost" onClick={() => setSharedFilesModalOpen(false)}>
+                Отмена
+              </button>
+              <button type="button" className="btn-primary" onClick={saveSharedFilesEditor}>
                 Сохранить список
               </button>
             </div>

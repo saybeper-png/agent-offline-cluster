@@ -102,7 +102,11 @@ export function readTeamConfig(data = {}) {
       : DEFAULT_DAILY_TOKEN_LIMIT,
     pythonNetMode: PYTHON_NET_MODES.includes(data?.pythonNetMode) ? data.pythonNetMode : 'none',
     pythonAllowedDomains: Array.isArray(data?.pythonAllowedDomains) ? sanitizeDomainList(data.pythonAllowedDomains) : DEFAULT_PYTHON_ALLOWED_DOMAINS,
-    pythonNetFullUntil: Number.isFinite(data?.pythonNetFullUntil) ? Math.round(data.pythonNetFullUntil) : 0
+    pythonNetFullUntil: Number.isFinite(data?.pythonNetFullUntil) ? Math.round(data.pythonNetFullUntil) : 0,
+    // Шаг B: список предзагруженных ("горячих") файлов — не зависит от pythonNetMode,
+    // работает даже при netMode='none' (файлы кладутся в volume заранее воркером, а не
+    // скачиваются из песочницы).
+    pythonSharedFiles: Array.isArray(data?.pythonSharedFiles) ? sanitizeSharedFileList(data.pythonSharedFiles) : []
   };
 }
 
@@ -115,6 +119,37 @@ export const DEFAULT_PYTHON_ALLOWED_DOMAINS = [
   'query2.finance.yahoo.com',
   'api.exchangerate-api.com'
 ];
+
+export const MAX_SHARED_FILES = 12;
+const SAFE_SHARED_FILE_NAME_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,78}[A-Za-z0-9])?$/;
+
+// Шаг B: админ задает список {url, name} — url только https, name безопасное "плоское" имя
+// (без '/', без '..', без скрытых файлов) под которым файл окажется в /work/shared.
+export function sanitizeSharedFileList(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  const seenNames = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const url = String(item.url || '').trim();
+    if (url.length > 2048 || !/^https:\/\//i.test(url)) continue;
+    let name = String(item.name || '').trim();
+    if (!name) {
+      try {
+        const u = new URL(url);
+        name = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
+      } catch (_e) {
+        name = '';
+      }
+    }
+    if (!SAFE_SHARED_FILE_NAME_REGEX.test(name)) continue;
+    if (seenNames.has(name)) continue;
+    seenNames.add(name);
+    out.push({ url, name });
+    if (out.length >= MAX_SHARED_FILES) break;
+  }
+  return out;
+}
 
 export function sanitizeDomainList(raw) {
   const list = Array.isArray(raw)
@@ -143,12 +178,16 @@ export function resolveEffectivePythonNetConfig(teamConfig = {}, nowMs = Date.no
     ? sanitizeDomainList(teamConfig.pythonAllowedDomains)
     : DEFAULT_PYTHON_ALLOWED_DOMAINS;
   const fullUntil = Number.isFinite(teamConfig?.pythonNetFullUntil) ? teamConfig.pythonNetFullUntil : 0;
+  // Шаг B: горячие файлы не зависят от режима сети — доступны и при netMode='none'.
+  const sharedFiles = Array.isArray(teamConfig?.pythonSharedFiles)
+    ? sanitizeSharedFileList(teamConfig.pythonSharedFiles)
+    : [];
 
   if (rawMode === 'full') {
     if (fullUntil > nowMs) {
-      return { mode: 'full', allowedDomains, fullUntil, expired: false };
+      return { mode: 'full', allowedDomains, fullUntil, expired: false, sharedFiles };
     }
-    return { mode: 'none', allowedDomains, fullUntil: 0, expired: true };
+    return { mode: 'none', allowedDomains, fullUntil: 0, expired: true, sharedFiles };
   }
-  return { mode: rawMode, allowedDomains, fullUntil: 0, expired: false };
+  return { mode: rawMode, allowedDomains, fullUntil: 0, expired: false, sharedFiles };
 }
