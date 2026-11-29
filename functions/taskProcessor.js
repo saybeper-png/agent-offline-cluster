@@ -9,10 +9,13 @@ import {
   isRetryableModelError,
   estimateTextTokens,
   evaluateBudgetStatus,
+  getLocalDateString,
   CONTEXT_HISTORY_LIMIT,
-  MODEL_COST_WEIGHTS
+  MODEL_COST_WEIGHTS,
+  MAX_OPEN_TASKS_PER_USER
 } from './modelRouterV2.js';
-import { estimateInputTokens, reserveBudget, settleInTransaction, teamRefs } from './budget.js';
+import { estimateInputTokensPrecise, reserveBudget, settleInTransaction, teamRefs } from './budget.js';
+import { recordDailyOutcome } from './telemetry.js';
 
 const STREAM_FLUSH_INTERVAL_MS = 1200;
 const HISTORY_SCAN_LIMIT = 60;
@@ -23,17 +26,35 @@ export async function isUserAllowed(db, userId) {
   return (await db.collection('allowed_users').doc(userId).get()).exists;
 }
 
+// Запрашиваем историю только текущего чата (composite-индекс userId+chatId+createdAt),
+// а не последние HISTORY_SCAN_LIMIT сообщений пользователя во всех чатах с постфильтром.
+// Ограничение: документы, созданные до появления chatId (поле отсутствует), не попадут
+// в историю 'chat_default' — это старые переписки, подхват истории для них начинается заново.
 async function loadChatHistory(db, task) {
+  const chatId = task.chatId || 'chat_default';
   const snap = await db
     .collection('agent_history')
     .where('userId', '==', task.userId)
+    .where('chatId', '==', chatId)
     .orderBy('createdAt', 'desc')
     .limit(HISTORY_SCAN_LIMIT)
     .get();
-  const chatId = task.chatId || 'chat_default';
-  return snap.docs
-    .map((d) => ({ tempId: d.id, ...d.data() }))
-    .filter((d) => (d.chatId || 'chat_default') === chatId);
+  return snap.docs.map((d) => ({ tempId: d.id, ...d.data() }));
+}
+
+// Сколько у пользователя сейчас своих задач в очереди/обработке (не считая текущую) —
+// защита от burst-создания pending-задач раньше, чем их отклонит дневной бюджет.
+async function countOpenTasks(db, userId, excludeTempId) {
+  const snap = await db
+    .collection('agent_history')
+    .where('userId', '==', userId)
+    .where('agentStatus', 'in', ['pending', 'processing'])
+    .get();
+  return snap.docs.filter((d) => d.id !== excludeTempId).length;
+}
+
+export function exceedsBurstLimit(openCount, cap = MAX_OPEN_TASKS_PER_USER) {
+  return Number(openCount) > cap;
 }
 
 export async function processTask({ db, getAI, docRef, tempId, FieldValue, logger = console }) {
@@ -56,8 +77,11 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
   let convRef = null;
   let usedModel = null;
   let inputTokens = 0;
+  let inputTokensEstimated = true;
   let accumulated = '';
   let unsubscribe = null;
+  let config = null;
+  let route = null;
 
   const usage = { prompt: 0, output: 0 };
   const weightOf = (model) => MODEL_COST_WEIGHTS[model] ?? 1;
@@ -96,6 +120,12 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
       err.retryable = false;
       throw err;
     }
+    const openCount = await countOpenTasks(db, task.userId, tempId).catch(() => 0);
+    if (exceedsBurstLimit(openCount)) {
+      const err = new Error('too_many_pending_tasks');
+      err.retryable = false;
+      throw err;
+    }
     if (docRef.onSnapshot) {
       unsubscribe = docRef.onSnapshot(
         (snap) => {
@@ -108,9 +138,9 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
     convRef = db.collection('agent_conversations').doc(task.userId);
     const convData = (await convRef.get()).data() || {};
     // Лимиты задает только администратор; значения из задачи клиента не учитываются
-    const config = readTeamConfig((await teamRefs(db).config.get()).data());
+    config = readTeamConfig((await teamRefs(db).config.get()).data());
     const limit = Number.isFinite(convData.dailyTokenLimit) ? convData.dailyTokenLimit : config.memberDefaultLimit;
-    const route = routeToGeminiModel(task, evaluateBudgetStatus({ ...convData, dailyTokenLimit: limit }, config.timeZone));
+    route = routeToGeminiModel(task, evaluateBudgetStatus({ ...convData, dailyTokenLimit: limit }, config.timeZone));
 
     let history = [];
     try {
@@ -138,9 +168,12 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
       netHint;
     const userSys = typeof task.systemInstruction === 'string' ? task.systemInstruction.trim() : '';
     const systemInstruction = userSys ? runtimeHeader + '\n\n' + userSys : runtimeHeader;
-    inputTokens = estimateInputTokens(contents, systemInstruction);
 
     const ai = getAI();
+    const tokenEstimate = await estimateInputTokensPrecise(ai, route.model, contents, systemInstruction);
+    inputTokens = tokenEstimate.tokens;
+    inputTokensEstimated = tokenEstimate.estimated;
+
     const reserved = await reserveBudget({ db, convRef, inputTokens, model: route.model });
     if (reserved.exceeded) {
       const err = new Error(reserved.exceeded);
@@ -200,14 +233,34 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
           costWeight,
           weightedTokens,
           tokensEstimated,
+          inputTokensEstimated,
           tokens: { promptTokens, outputTokens, totalTokens }
         }
       },
       weightedTokens
     );
-    logger.log('[Task] done ' + tempId + ' model=' + usedModel + ' weighted=' + weightedTokens);
+    logger.log(JSON.stringify({
+      evt: 'task_done',
+      tempId,
+      userId: task.userId,
+      model: usedModel,
+      tier: route.telemetry.tier,
+      budgetThrottled: route.telemetry.budgetThrottled,
+      weightedTokens,
+      inputTokensEstimated
+    }));
+    recordDailyOutcome(db, FieldValue, getLocalDateString(config.timeZone), {
+      status: 'completed',
+      budgetThrottled: route.telemetry.budgetThrottled
+    }).catch(() => {});
   } catch (err) {
-    logger.error('[Task] failed ' + tempId + ': ' + err.message);
+    logger.error(JSON.stringify({
+      evt: 'task_failed',
+      tempId,
+      userId: task.userId,
+      error: err.message || 'Unknown generation error',
+      retryable: err?.retryable !== undefined ? Boolean(err.retryable) : isRetryableModelError(err)
+    }));
     await finish(
       {
         agentStatus: 'failed',
@@ -217,6 +270,10 @@ export async function processTask({ db, getAI, docRef, tempId, FieldValue, logge
       },
       spentSoFar()
     ).catch((e) => logger.warn('[Task] finish failed: ' + e.message));
+    recordDailyOutcome(db, FieldValue, getLocalDateString(config?.timeZone), {
+      status: 'failed',
+      budgetThrottled: route?.telemetry?.budgetThrottled
+    }).catch(() => {});
   } finally {
     if (unsubscribe) unsubscribe();
   }
